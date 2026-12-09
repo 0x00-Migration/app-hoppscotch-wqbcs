@@ -1,2 +1,24 @@
-node_modules/
+# Build output of the app itself
 .acde/
+.acde-sdk/
+.dev/
+
+# Working notes and logs, not part of the app
+.notes/
+
+# Windows build of PostgreSQL: a local convenience for `acdev dev` on Windows.
+# The packaged app ships vendor/pg/linux-x64 (and darwin-arm64 where present).
+vendor/pg/windows-x64/
+
+# Upstream workspace: dependencies and build output are rebuilt, not committed
+upstream/node_modules/
+upstream/packages/*/node_modules/
+upstream/packages/*/dist/
+upstream/packages/*/.turbo/
+upstream/.turbo/
+
+# Local helpers used to build vendor/pg
+tools/pg/node_modules/
+
+node_modules/
+*.log

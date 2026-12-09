@@ -1,0 +1,113 @@
+# Hoppscotch for Dopame OS
+
+把开源 API 调试工具 [Hoppscotch](https://github.com/hoppscotch/hoppscotch)（2026.11.1，MIT）迁成 Dopame OS 上装好即用的应用：一个窗口里是 Hoppscotch 的 Web 界面，窗口背后是它自己的 PostgreSQL 和 NestJS 后端，全部在这台机器上跑，不连任何外部服务。
+
+- 应用 id：`hoppscotch`
+- 上游版本：Hoppscotch `2026.11.1`（`packages/hoppscotch-selfhost-web` + `packages/hoppscotch-backend`）
+- 许可证：MIT（见 [LICENSE](./LICENSE)，沿用上游）
+
+## 装好之后是什么样
+
+窗口打开就是 Hoppscotch 主界面。第一次使用需要一个账号：
+
+1. 点右上角 **Login**；
+2. 选 **Continue with local account**；
+3. 填邮箱和密码（密码至少 8 位）。**这个账号在第一次登录时自动创建**，之后用同一个邮箱密码登录即可。
+
+本版本只提供这一种登录方式（原因见「已知限制」）。账号、集合、请求、历史、环境变量都保存在这台机器的应用数据目录里，换窗口、重启应用、重启电脑之后都还在。
+
+## 怎么构建、怎么跑
+
+前置：Node.js 20+、pnpm 10、Bun 1.2+、acdev 1.2.3。`vendor/` 里已经有构建好的前端、后端单文件和 PostgreSQL，**正常情况不需要重新构建**，直接：
+
+```bash
+acdev dev            # 在本机 acdev 运行时里跑起来
+acdev build          # 产出 .acde 安装包
+acdev check          # 校验 acde.config.jsonc
+```
+
+要完整重建（只在改了上游代码或依赖时）：
+
+```bash
+# 1. 前端（约 6–8 分钟，产物 36 MB）
+cd upstream && CI=1 pnpm --filter @hoppscotch/selfhost-web build
+# 产物在 upstream/packages/hoppscotch-selfhost-web/dist，复制到 vendor/web
+
+# 2. 后端（约 1 分钟，产物 18 MB 单文件）
+cd upstream/packages/hoppscotch-backend && pnpm build   # nest build → dist
+pwsh -File ../../../tools/bundle-backend.ps1            # 打包并复制到 vendor/app
+
+# 3. 数据库结构（表结构变更后）
+#    把 prisma/migrations/*/migration.sql 按目录名拼接成 vendor/db/schema.sql
+```
+
+`vendor/pg/` 是 PostgreSQL 19 的可执行文件与运行库，按平台分目录（`linux-x64`、`darwin-arm64`、`win32-x64`）。`vendor/db/schema.sql` 是 23 个数据库迁移拼成的一份建库脚本。
+
+## 它是怎么工作的
+
+```
+窗口（http://acde.local）
+   │  页面和接口同源，所以 http-only cookie 能直接用
+   ▼
+server.ts ── 静态文件 + SPA 回退
+   │        ├─ /v1、/graphql、/mock ──► 内嵌 NestJS（127.0.0.1 随机端口）
+   │        ├─ /proxy ────────────────► 请求代理（页面发的请求都走它）
+   │        └─ ws /graphql ───────────► 转到 NestJS 的订阅通道
+   ▼
+内嵌 PostgreSQL 19（127.0.0.1 随机端口，数据在应用数据目录）
+```
+
+几处必须自己做的事，以及为什么这么做：
+
+- **同源**。页面、接口、WebSocket 都在 `acde.local` 一个源下，鉴权 cookie 不需要 CORS / SameSite 例外，订阅握手也能带上 cookie。页面里的请求都在 `server.ts` 里按前缀转给内嵌后端。
+- **后端自己 `listen`**。Dopame 会把后端的 TCP 端口换成 unix socket，而 GraphQL 订阅需要接管 WebSocket upgrade，所以 `server.ts` 用 `Bun.serve` 自己起服务、自己桥接 upgrade。
+- **数据库随包**。上游支持 PostgreSQL，这里把 PostgreSQL 19 的可执行文件和库一起打进包里，首次启动 `initdb` 建集群、建库、执行 `schema.sql`，之后每次启动只做健康检查。数据目录在 `ACDE_APP_DATA`，应用升级不会丢。
+- **登录自己实现**。上游的登录只有魔法链接和 Google / GitHub / Microsoft OAuth，在离线机器上用不了，所以加了一个本地账号：`POST /v1/auth/local`，密码用 argon2 存 `User.localPassword`，登录后仍然走上游原来的 cookie 会话。
+
+## 五条核心功能在本版本里的状态
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| ① 本地登录，第二个窗口也已登录 | 可用 | 首个账号首次登录时创建；会话靠 http-only cookie，所有窗口共享 |
+| ② 一个窗口建集合并保存请求，另一窗口不刷新即见 | 可用 | 走 GraphQL 订阅（`userCollectionCreated` 等），已实测两个窗口互见 |
+| ③ 团队工作区与个人工作区隔离、可切回 | 可用 | 团队工作区集合在团队里，切回个人工作区看不到；沿用上游原有能力，本版本未改动这部分逻辑 |
+| ④ 建 mock server、存 example，请求 mock 地址返回该 example 并进日志 | 可用 | mock 走 `/mock/<subdomain>/...`，example 用「Save as example」保存；**本版本新建的 mock server 默认公开**（不需要 `x-api-key`），这样直接把地址贴进地址栏或 curl 就能取到 example |
+| ⑤ 发过的请求进历史，登出再登入后历史与环境变量还在 | 可用 | 历史、环境变量经 GraphQL 写进本机 PostgreSQL，重新登录会从数据库读回；已验证数据确实落库、另一个会话能读回 |
+
+## 已知限制（说实话）
+
+这些是真的没做或做不到的，不是没测：
+
+1. **只有本地账号登录**。Google / GitHub / Microsoft OAuth 和魔法链接都不可用（离线机器上拿不到它们的回调，也没有邮件服务）。上游的「Continue with Google」等入口在界面上不出现。
+2. **没有邮件能力**。上游的邀请成员、找回密码靠发信，本版本没有配 SMTP，这些入口发出的邮件不会到达。
+3. **没有浏览器扩展和桌面 agent**。上游靠它们发不受 CORS 限制的请求；这里用应用自带的 `/proxy` 代替，并且**已设为默认拦截器**。这意味着请求实际由本机发出，页面里的「浏览器」拦截器仍在但只适用于同源请求。
+4. **不是多用户服务器**。这是单机应用：数据库、密钥都在这台机器上，`DATA_ENCRYPTION_KEY` 首次启动时随机生成。把数据目录拷到别的机器仍能读，但没有账号体系之外的隔离。
+5. **首次启动慢**。第一次要 `initdb`（约 3–10 秒）再跑 23 个迁移，界面出来大约 15–30 秒；之后启动约 3–5 秒。
+6. **包比较大（约 174 MB）**。其中 PostgreSQL 的库文件占大头（Linux 版 `libicudata` 有三份同名副本，因为包里存的是实体文件而不是符号链接）。构建会给一条 100 MB 的体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。
+7. **没有自动更新、没有代码签名**。上游的版本检查、遥测一律关闭。
+8. **管理后台可用但用途有限**：本版本只有一个账号，用户管理页面看到的就是你自己。
+9. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
+
+## 相对上游改了什么
+
+改动集中在「让它能在离线的 Dopame OS 上跑起来」和「补一个能用的登录方式」，业务逻辑没动。完整清单见 [patches/README.md](./patches/README.md)，要点：
+
+- 后端：`User.localPassword` 字段与迁移；`AuthProvider.LOCAL`；`POST /v1/auth/local`；`bcrypt` → `bcryptjs`（原生模块在 Bun 里不可用）；`GqlUser` 装饰器支持 REST 路由（上游 `/auth/verify-token`、`/auth/refresh` 在 REST 下会拿到 `undefined` 用户）。
+- 前端：登录页加本地账号入口；`platform.auth` 加 `signInWithLocalAccount`；默认拦截器改为 `proxy`；订阅启动改成「先等启动函数就位、再在下一个 tick 补启动」（上游在「已有会话直接打开页面」时不会收到登录事件，第一次订阅请求被丢掉，导致第二个窗口收不到更新）。
+- 后端：mock server 默认 `isPublic = true`（单机应用，省掉 `x-api-key`，见④）。
+- 构建：`server.ts`（启动器 + 反代 + WebSocket 桥）、`tools/` 下的打包脚本、`acde.config.jsonc`。
+
+## 目录
+
+```
+acde.config.jsonc      应用清单（entry、backend.files、heapMb…）
+server.ts              启动器：起数据库、起后端、发页面、转接口、桥接订阅
+icon.png               应用图标
+vendor/web/            前端产物（上游 selfhost-web 的 dist）
+vendor/app/            后端单文件 + 邮件模板 + argon2 预编译
+vendor/db/schema.sql   建库脚本
+vendor/pg/             PostgreSQL 19（按平台）
+tools/                 打包脚本
+upstream/              上游源码（2026.11.1，已打补丁，不含 .git）
+patches/               改动清单与说明
+```

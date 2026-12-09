@@ -1,0 +1,1 @@
+import{cQ as s,h_ as e,ek as o,iS as c,ls as t,ew as r,ch as _,iU as i}from"./index-Cb4n7Pip.js";const l={};function m(p,f){const a=c("RouterView");return e(),o(a,null,{default:t(({Component:n})=>[r(_,{name:"fade",mode:"out-in",appear:""},{default:t(()=>[(e(),o(i(n)))]),_:2},1024)]),_:1})}const d=s(l,[["render",m]]);export{d as default};
