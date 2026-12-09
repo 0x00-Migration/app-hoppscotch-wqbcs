@@ -101,7 +101,27 @@ export const GqlUser = createParamDecorator(
 
 `startListeningToSubscriptions()` 以前在 `startSubscriptions` 还没装上时只打一条警告就丢掉请求；而「该订阅了」的信号（登录事件、同步开关）比各 syncer 的 `setupSubscriptions()` 早到，于是**整个应用从来没真正订阅过**——表现就是一个窗口改了集合，另一个窗口不动。
 
-改成：先记下「有人要订阅」，等 `setupSubscriptions()` 装好启动函数后立刻补上；并且重复启动前先停旧的，避免叠加多条订阅。
+改成：先记下「有人要订阅」，等 `setupSubscriptions()` 装好启动函数后在**下一个 tick** 补上；重复启动前先停旧的，避免叠加多条订阅。
+
+```ts
+// lib/sync/index.ts（节选）
+let waitingToStart = false            // 声明必须在上面的 subscribe 之前，否则同步回调里读到它会是 TDZ
+
+function setupSubscriptions(func: () => () => void) {
+  startSubscriptions = func
+  if (waitingToStart) {
+    waitingToStart = false
+    setTimeout(() => startListeningToSubscriptions(), 0)   // 让模块图先评估完
+  }
+}
+```
+
+两处细节都是踩出来的：
+
+- `waitingToStart` 如果声明在 `shouldSyncObservable.subscribe(...)` 之后，那个订阅会同步回调、回调里读 `waitingToStart`，压缩后就是 `ReferenceError: Cannot access 'a' before initialization`，每个 syncer 一次，5 条，订阅全部没起来。
+- 补启动必须延到下一个 tick：`setupSubscriptions()` 是在模块求值阶段被调用的，此时同层模块的 `const` 可能还没初始化，立刻订阅会撞上别的 TDZ。
+
+验证：两个窗口同时开着，窗口 1 新建集合，窗口 2 不刷新即出现在列表里；后端日志能看到两条 `subscription channel opened`，以及 `start` 到 21 号订阅。
 
 ### `upstream/.env`
 
