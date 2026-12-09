@@ -30,6 +30,8 @@ const IS_WINDOWS = process.platform === "win32"
 
 // Start-up is idempotent, but only once per process.
 let nestPort = 0
+/** Port of the Bun-native GraphQL subscription endpoint the backend starts. */
+let subscriptionPort = 0
 let bootPromise: Promise<void> | null = null
 
 function log(...parts: unknown[]) {
@@ -304,7 +306,12 @@ async function startBackend(port: number, dbPort: number) {
 
     nestChild = child
 
-    child.stdout.on("data", (data: Buffer) => process.stdout.write(`[app] ${data}`))
+    child.stdout.on("data", (data: Buffer) => {
+      const text = String(data)
+      const match = text.match(/\[bun-graphql-ws\] listening on 127\.0\.0\.1:(\d+)/)
+      if (match) subscriptionPort = Number(match[1])
+      process.stdout.write(`[app] ${data}`)
+    })
     child.stderr.on("data", (data: Buffer) => process.stdout.write(`[app:err] ${data}`))
 
     child.on("exit", (code) => {
@@ -575,9 +582,10 @@ const server = Bun.serve<BridgeData, {}>({
       url.pathname === "/graphql" &&
       (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket"
     ) {
+      // No `headers` here: Bun already echoes the negotiated subprotocol, and
+      // adding our own produced a duplicated `Sec-WebSocket-Protocol` header.
       const upgraded = srv.upgrade(request, {
         data: { cookie: request.headers.get("cookie") ?? "" },
-        headers: { "sec-websocket-protocol": "graphql-ws" },
       })
 
       if (upgraded) return undefined
@@ -614,10 +622,22 @@ const server = Bun.serve<BridgeData, {}>({
       }
       peers.set(ws, state)
 
-      const upstream = new WebSocket(`ws://127.0.0.1:${nestPort}/graphql`, {
-        headers: { cookie: ws.data.cookie, origin: ORIGIN },
-        protocol: "graphql-ws",
-      })
+      if (!subscriptionPort) {
+        log("subscription endpoint is not ready yet, closing the channel")
+        ws.close(1013, "subscriptions unavailable")
+        return
+      }
+
+      // The subscriptions live on the Bun-native WebSocket server inside the
+      // backend process (Nest's node:http based one cannot flush upgrades under
+      // Bun). Cookies are forwarded so the JWT guard authenticates as usual.
+      // Note: Bun drops the custom `headers` option as soon as a protocols
+      // array is passed as the second argument, so the subprotocol negotiation
+      // happens on the browser side only and this hop stays header-carrying.
+      const upstream = new WebSocket(
+        `ws://127.0.0.1:${subscriptionPort}/graphql`,
+        { headers: { cookie: ws.data.cookie, origin: ORIGIN } }
+      )
 
       state.upstream = upstream
 

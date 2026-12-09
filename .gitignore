@@ -22,3 +22,9 @@ tools/pg/node_modules/
 
 node_modules/
 *.log
+# Native sidecars for the prebuilt backend bundle (argon2 prebuilds,
+# @css-inline/css-inline native addon). They sit next to main.js because that is
+# where Bun resolves externals from at runtime, and they must be committed: the
+# bundle is shipped prebuilt.
+!vendor/app/node_modules/
+!vendor/app/node_modules/**

@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { InfraTokenModule } from './infra-token/infra-token.module';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { startBunGraphQLWsServer } from './bun-graphql-ws';
 
 function setupSwagger(
   app: NestExpressApplication,
@@ -115,6 +116,11 @@ async function bootstrap() {
   await setupSwagger(app, isProduction);
 
   await app.listen(configService.get('PORT') || 3170);
+
+  // Bun's node:http shim never flushes upgraded sockets, so the Nest subscription
+  // service cannot hand a WebSocket to a browser. Serve the same subscriptions
+  // from a Bun-native WebSocket server and let server.ts bridge to it.
+  startBunGraphQLWsServer(app);
 
   // Graceful shutdown
   process.on('SIGTERM', async () => {
