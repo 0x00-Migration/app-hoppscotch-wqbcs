@@ -383,8 +383,23 @@ const MIME: Record<string, string> = {
 /** Paths the SPA owns the rest of the origin for. */
 const BACKEND_PREFIXES = ["/v1", "/graphql", "/mock", "/proxy"]
 
-async function serveStatic(url: URL): Promise<Response> {
+const APP_BASE = "/app/hoppscotch"
+
+function serveStatic(url: URL): Promise<Response> {
   let pathname = decodeURIComponent(url.pathname)
+
+  // A Dopame desktop can mount the app under /app/<id>. The page and its assets
+  // are served from this same origin at the root (the build uses absolute
+  // /assets/... URLs), so the mount prefix is dropped before anything else. The
+  // bare mount point redirects: the SPA router only knows the root routes.
+  if (pathname === APP_BASE || pathname === `${APP_BASE}/`) {
+    return Promise.resolve(new Response(null, { status: 302, headers: { location: "/" } }))
+  }
+
+  if (pathname.startsWith(`${APP_BASE}/`)) {
+    pathname = pathname.slice(APP_BASE.length)
+  }
+
   if (pathname === "/") pathname = "/index.html"
 
   const target = normalize(join(WEB_DIR, pathname))
