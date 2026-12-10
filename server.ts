@@ -456,7 +456,13 @@ async function startBackend(port: number, dbPort: number) {
     MAILER_ADDRESS_FROM: "no-reply@acde.local",
   }
 
+  // A backend that dies and comes back is a normal thing to survive; a
+  // backend that dies the moment it starts is a broken install that hammering
+  // will not fix. The two are told apart by how long the last one lasted.
   let restarts = 0
+  let startedAt = 0
+  const STABLE_AFTER_MS = 60_000
+  const MAX_QUICK_RESTARTS = 8
 
   const launch = () => {
     const child = spawn(process.execPath, [APP_ENTRY], {
@@ -466,6 +472,7 @@ async function startBackend(port: number, dbPort: number) {
     })
 
     nestChild = child
+    startedAt = Date.now()
 
     child.stdout.on("data", (data: Buffer) => {
       const text = String(data)
@@ -478,17 +485,28 @@ async function startBackend(port: number, dbPort: number) {
     child.on("exit", (code) => {
       if (shuttingDown) return
 
+      // The port the subscriptions were served on belongs to the process that
+      // just died: a socket opened now must not be pointed at it.
+      subscriptionPort = 0
+
       // The backend stops itself once to persist freshly generated infra
       // configuration (JWT secret, cookie policy, …); restarting is the
-      // supported way to finish that bootstrap.
+      // supported way to finish that bootstrap. A run that lasted a minute
+      // counts as healthy, so a crash months later is not "the ninth restart".
+      const lived = Date.now() - startedAt
+      if (lived > STABLE_AFTER_MS) restarts = 0
+
       restarts += 1
-      if (restarts > 4) {
-        log(`the backend exited ${restarts} times, giving up (code ${code})`)
+      if (restarts > MAX_QUICK_RESTARTS) {
+        log(`the backend exited ${restarts} times within ${STABLE_AFTER_MS / 1000}s of starting, giving up (code ${code})`)
         return
       }
 
-      log(`the backend exited (code ${code}), restarting it`)
-      setTimeout(launch, 1000)
+      // 1s, 2s, 4s … capped at 10s: enough backoff to survive a database that
+      // is still starting, short enough that nobody notices.
+      const wait = Math.min(1000 * 2 ** (restarts - 1), 10_000)
+      log(`the backend exited (code ${code}) after ${Math.round(lived / 1000)}s, restarting in ${wait / 1000}s`)
+      setTimeout(launch, wait)
     })
   }
 
