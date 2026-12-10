@@ -166,6 +166,8 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
+从源码重建（干净克隆上实测过）：先 `bun install --frozen-lockfile`（0.5 秒，装的是 `server.ts` 连数据库用的 `pg` 驱动，CI 里也是这一步），再 `acdev check`、`acdev build`。跳过 `bun install` 直接 build 会报 `Could not resolve: "pg"`。
+
 ## 目录
 
 ```
