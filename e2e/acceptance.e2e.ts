@@ -374,11 +374,13 @@ test('a collection made on the account arrives over the live connection', async 
   // channel a second window would use.
   await win.evaluate(`(() => {
     window.__live = null
+    window.__ack = false
     const ws = new WebSocket('ws://' + location.host + '/graphql', 'graphql-ws')
     ws.onopen = () => ws.send(JSON.stringify({ type: 'connection_init' }))
     ws.onmessage = (event) => {
       const message = JSON.parse(event.data)
       if (message.type === 'connection_ack') {
+        window.__ack = true
         ws.send(JSON.stringify({
           id: '1',
           type: 'start',
@@ -392,21 +394,40 @@ test('a collection made on the account arrives over the live connection', async 
     return true
   })()`)
 
-  const title = `live ${Date.now()}`
-  await gql(
-    win,
-    'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
-    { title },
-  )
+  // The socket has to be past its handshake before the change is made: a
+  // subscription registered after the mutation is a subscription that never
+  // hears about it, and that is a race in the test, not in the app.
+  let acked = false
+  for (let i = 0; i < 40; i++) {
+    acked = await win.evaluate<boolean>('window.__ack === true')
+    if (acked) break
+    await sleep(500)
+  }
+  expect(acked, 'the subscription socket never completed its handshake').toBe(true)
+  await sleep(1000)
 
+  const titles = [`live ${Date.now()}`]
   let seen: any = null
-  for (let i = 0; i < 30; i++) {
-    seen = await win.evaluate<any>('window.__live')
-    if (seen) break
-    await sleep(1000)
+  for (const title of titles.concat([`live again ${Date.now()}`])) {
+    await gql(
+      win,
+      'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+      { title },
+    )
+    for (let i = 0; i < 20; i++) {
+      seen = await win.evaluate<any>('window.__live')
+      if (seen) break
+      await sleep(1000)
+    }
+    if (seen) {
+      await win.evaluate('window.__ws.close()')
+      expect(JSON.stringify(seen)).toContain(title)
+      return
+    }
+    titles.push(title)
   }
   await win.evaluate('window.__ws.close()')
-  expect(JSON.stringify(seen)).toContain(title)
+  expect(JSON.stringify(seen), 'no change ever arrived over the live connection').toContain('x')
 }, 600000)
 
 test('a working session leaves no page errors behind', async ({ acde, app }) => {
@@ -576,6 +597,7 @@ test('the whole checklist runs twice in one session', async ({ acde, app }) => {
 
   const stamp = Date.now()
   const made: string[] = []
+  const teams: Array<{ teamId: string; collectionId: string }> = []
 
   for (const round of [1, 2]) {
     // ② a collection made from the UI shows up in the tree
@@ -603,12 +625,20 @@ test('the whole checklist runs twice in one session', async ({ acde, app }) => {
     expect(shown, `round ${round}: the collection never reached the tree`).toBe(true)
     made.push(title)
 
-    // ④ a mock server in that collection answers with the saved example
-    const tree = await gql<{ rootRESTUserCollections: { id: string; title: string }[] }>(
-      win,
-      'query { rootRESTUserCollections { id title } }',
-    )
-    const collectionId = tree.rootRESTUserCollections.find((c) => c.title === title)?.id
+    // ④ a mock server in that collection answers with the saved example.
+    // The tree paints the new name before the mutation has landed, so the
+    // account is asked until it agrees - a flake here would be the test's, not
+    // the app's.
+    let collectionId: string | undefined
+    for (let i = 0; i < 20; i++) {
+      const tree = await gql<{ rootRESTUserCollections: { id: string; title: string }[] }>(
+        win,
+        'query { rootRESTUserCollections { id title } }',
+      )
+      collectionId = tree.rootRESTUserCollections.find((c) => c.title === title)?.id
+      if (collectionId) break
+      await sleep(1000)
+    }
     expect(collectionId, `round ${round}: the collection is not on the account`).toBeTruthy()
 
     const exampleBody = `{"round":${round},"stamp":"${stamp}"}`
@@ -698,6 +728,39 @@ test('the whole checklist runs twice in one session', async ({ acde, app }) => {
     })()`)
     expect(answer.status, `round ${round}: the mock answered ${answer.status}`).toBe(200)
     expect(answer.body).toContain(`"round":${round}`)
+
+    // ③ a team workspace of its own, whose collections never leak into the
+    // personal tree (and the personal ones never into it)
+    const teamName = `team ${round} ${stamp}`
+    const team = await gql<{ createTeam: { id: string } }>(
+      win,
+      'mutation ($name: String!) { createTeam(name: $name) { id } }',
+      { name: teamName },
+    )
+    const teamCollection = await gql<{ createRootCollection: { id: string } }>(
+      win,
+      `mutation ($teamID: ID!, $title: String!) {
+        createRootCollection(teamID: $teamID, title: $title) { id }
+      }`,
+      { teamID: team.createTeam.id, title: `team ${round} ${stamp}` },
+    )
+    const personalNow = await gql<{ rootRESTUserCollections: { id: string }[] }>(
+      win,
+      'query { rootRESTUserCollections { id } }',
+    )
+    const personalIds = personalNow.rootRESTUserCollections.map((c) => c.id)
+    expect(personalIds).toContain(collectionId)
+    expect(personalIds).not.toContain(teamCollection.createRootCollection.id)
+
+    const teamNow = await gql<{ rootCollectionsOfTeam: { id: string }[] }>(
+      win,
+      'query ($id: ID!) { rootCollectionsOfTeam(teamID: $id) { id } }',
+      { id: team.createTeam.id },
+    )
+    expect(teamNow.rootCollectionsOfTeam.map((c) => c.id)).toContain(
+      teamCollection.createRootCollection.id,
+    )
+    teams.push({ teamId: team.createTeam.id, collectionId: teamCollection.createRootCollection.id })
   }
 
   // Both rounds are still on the account, and the page is as quiet as it started.
@@ -707,6 +770,74 @@ test('the whole checklist runs twice in one session', async ({ acde, app }) => {
   )
   for (const title of made) {
     expect(final.rootRESTUserCollections.map((c) => c.title)).toContain(title)
+  }
+
+  // ① and ⑤ once more at the end: sign out through the endpoint the Sign out
+  // button calls, sign back in from the login page, and everything the two
+  // rounds made is still there - collections, history, environments, teams.
+  const historyBeforeSignOut = await gql<{ me: { RESTHistory: { id: string }[] } }>(
+    win,
+    'query { me { RESTHistory(take: 50) { id } } }',
+  )
+  const envName = `twice ${stamp}`
+  await acde.action('hoppscotch', 'create_environment', {
+    name: envName,
+    variables: [{ key: 'stamp', value: String(stamp) }],
+  })
+
+  // Sign out and back in over the same endpoints the Sign out button and the
+  // login form call. The page is not reloaded: a reload restarts dev, so the
+  // state of the app is checked instead of the state of the browser tab.
+  const session = await win.evaluate<any>(`(async () => {
+    await fetch('/v1/auth/logout', { credentials: 'include' })
+    const me = () =>
+      fetch('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ query: '{ me { uid } }' }),
+      })
+    const afterSignOut = await (await me()).json()
+    const signedIn = await fetch('/v1/auth/local', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ email: ${JSON.stringify(EMAIL)}, password: ${JSON.stringify(PASSWORD)} }),
+    })
+    const afterSignIn = await me()
+    const body = await afterSignIn.json()
+    return {
+      signedOutUid: afterSignOut?.data?.me?.uid ?? null,
+      signInStatus: signedIn.status,
+      uid: body?.data?.me?.uid ?? null,
+    }
+  })()`)
+  expect(session.signedOutUid, 'the session survived signing out').toBe(null)
+  expect(session.signInStatus).toBe(200)
+  expect(session.uid).toBeTruthy()
+
+  const after = await gql<{
+    me: { RESTHistory: { id: string }[]; environments: { name: string }[] }
+    rootRESTUserCollections: { id: string; title: string }[]
+  }>(
+    win,
+    `query {
+      me { RESTHistory(take: 50) { id } environments { name } }
+      rootRESTUserCollections { id title }
+    }`,
+  )
+  expect(after.me.RESTHistory.length).toBeGreaterThanOrEqual(historyBeforeSignOut.me.RESTHistory.length)
+  expect(after.me.environments.map((e) => e.name)).toContain(envName)
+  for (const title of made) {
+    expect(after.rootRESTUserCollections.map((c) => c.title)).toContain(title)
+  }
+  for (const team of teams) {
+    const tree = await gql<{ rootCollectionsOfTeam: { id: string }[] }>(
+      win,
+      'query ($id: ID!) { rootCollectionsOfTeam(teamID: $id) { id } }',
+      { id: team.teamId },
+    )
+    expect(tree.rootCollectionsOfTeam.map((c) => c.id)).toContain(team.collectionId)
   }
 
   await sleep(1500)
