@@ -329,3 +329,47 @@ test('a mock server answers with the saved example and logs the call', async ({ 
   }
   expect(logged).toBeGreaterThan(0)
 }, 600000)
+test('a collection made on the account arrives over the live connection', async ({ app }) => {
+  const win = app!
+  await signIn(win)
+
+  // ②'s mechanism: every window of the account gets changes as they happen,
+  // over the subscription the backend serves next to GraphQL. A second window
+  // cannot be opened in a single-app dev session, so this listens on the same
+  // channel a second window would use.
+  await win.evaluate(`(() => {
+    window.__live = null
+    const ws = new WebSocket('ws://' + location.host + '/graphql', 'graphql-ws')
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'connection_init' }))
+    ws.onmessage = (event) => {
+      const message = JSON.parse(event.data)
+      if (message.type === 'connection_ack') {
+        ws.send(JSON.stringify({
+          id: '1',
+          type: 'start',
+          payload: { query: 'subscription { userCollectionCreated { id title } }' },
+        }))
+      }
+      if (message.type === 'data') window.__live = message.payload.data
+      if (message.type === 'error' || message.type === 'connection_error') window.__live = { failed: message }
+    }
+    window.__ws = ws
+    return true
+  })()`)
+
+  const title = `live ${Date.now()}`
+  await gql(
+    win,
+    'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+    { title },
+  )
+
+  let seen: any = null
+  for (let i = 0; i < 30; i++) {
+    seen = await win.evaluate<any>('window.__live')
+    if (seen) break
+    await sleep(1000)
+  }
+  await win.evaluate('window.__ws.close()')
+  expect(JSON.stringify(seen)).toContain(title)
+}, 600000)
