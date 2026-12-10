@@ -92,8 +92,13 @@ server.ts ── 静态文件 + SPA 回退（页面本身是包里的文件，�
 | ① 本地登录，第二个窗口也已登录 | 可用 | 首个账号首次登录时创建；会话靠 http-only cookie，所有窗口共享 |
 | ② 一个窗口建集合并保存请求，另一窗口不刷新即见 | 可用 | 走 GraphQL 订阅（`userCollectionCreated` 等）经上面的 Bun 原生 WebSocket 服务下发；在运行时里由 e2e 直接监听这个通道，变更在 1 秒内到达监听方，旧脚本的双窗口实测是 50–133 ms 且第二窗口的 `window.__marker` 仍在 |
 | ③ 团队工作区与个人工作区隔离、可切回 | 可用 | 团队工作区集合在团队里，切回个人工作区看不到；沿用上游原有能力，本版本未改动这部分逻辑 |
-| ④ 建 mock server、存 example，请求 mock 地址返回该 example 并进日志 | 可用 | mock 走 `/mock/<subdomain>/...`，example 用「Save as example」保存；**本版本新建的 mock server 默认公开**（不需要 `x-api-key`），直接把地址贴进地址栏或 curl 就能取到 example；命中后日志写入 `MockServerLog`。顺带修了上游一个参数校验 bug：`mockServerLogs` 查询会因为多出来的 `mockServerID` 参数被 `forbidNonWhitelisted` 拒绝，日志面板在页面上打不开 |
+| ④ 建 mock server、存 example，请求 mock 地址返回该 example 并进日志 | 可用 | mock 走 `/mock/<subdomain>/...`，example 用「Save as example」保存；**本版本新建的 mock server 默认公开**（不需要 `x-api-key`），直接把地址贴进地址栏或 curl 就能取到 example；命中后日志写入 `MockServerLog`。另外页面默认走 `/proxy` 发请求，把 mock 地址贴进地址栏时它属于「本机地址」，`/proxy` 现在会认出来并直接转给本机后端，而不是当成外网域名扔给运行时的网关（那样会得到 502）。顺带修了上游一个参数校验 bug：`mockServerLogs` 查询会因为多出来的 `mockServerID` 参数被 `forbidNonWhitelisted` 拒绝，日志面板在页面上打不开 |
 | ⑤ 发过的请求进历史，登出再登入后历史与环境变量还在 | 可用 | 历史、环境变量经 GraphQL 写进本机 PostgreSQL；实测「发请求 → 清掉会话重新登录」后，历史面板里那条 `GET https://echo.hoppscotch.io` 还在，环境变量也还在下拉里 |
+
+mock 这一条在页面里是这样：地址栏贴 mock 地址、Send，返回的就是保存的 example（`Status: 200 · OK`，正文是 `saved example`），同时这次调用写进 mock 日志。
+
+![从页面里请求 mock 地址，返回保存的 example](docs/screenshots/mock.png)
+
 
 ## 我是怎么验的
 

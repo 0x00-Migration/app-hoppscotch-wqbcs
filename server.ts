@@ -835,8 +835,29 @@ async function handleProxy(request: Request): Promise<Response> {
 
   const started = Date.now()
 
+  // A URL that points at this very app (a mock server's address, for example)
+  // must not leave the machine: the runtime resolves its own hostname to a
+  // gateway, so fetching it from here answers 502 instead of the saved example.
+  // Those paths are relayed to the backend directly, exactly as the page's own
+  // requests are.
+  // The runtime serves the app under a private name (`acde.local`) and rewrites
+  // the incoming Host header to `localhost`, so neither side can be trusted on
+  // its own: any loopback name, the Host header itself, and the reserved `.local`
+  // space all count as "this machine".
+  const ownHost = (request.headers.get("host") ?? "").split(":")[0].toLowerCase()
+  const selfHosts = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]", ownHost])
+  const hostname = target.hostname.toLowerCase()
+  const isSelfHost = selfHosts.has(hostname) || hostname.endsWith(".local")
+  const isOwnBackendPath =
+    isSelfHost &&
+    BACKEND_PREFIXES.some(
+      (prefix) => target.pathname === prefix || target.pathname.startsWith(`${prefix}/`),
+    )
+
   try {
-    const response = await fetch(target, { ...init, signal: AbortSignal.timeout(120_000) })
+    const response = isOwnBackendPath
+      ? await relayToBackend(new Request(target, init), target)
+      : await fetch(target, { ...init, signal: AbortSignal.timeout(120_000) })
     const buffer = new Uint8Array(await response.arrayBuffer())
 
     const responseHeaders: Record<string, string> = {}
