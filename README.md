@@ -38,7 +38,7 @@
 
 仓库布局和 guide 建议的一致：`upstream/` 原项目、`patches/` 改动说明、`acde.config.jsonc` 应用清单、`vendor/` 构建产物。适配层是根目录的 `server.ts`（启动随包的 PostgreSQL 与后端、反代接口、桥接 WebSocket、发页面），没有另建 `src/`，因为它要和 `acde.config.jsonc` 里的 `backend.entry` 对齐。
 
-从源码重建（在干净克隆上实测过）：先 `bun install --frozen-lockfile`（0.5 秒，装的是 `server.ts` 连数据库用的 `pg` 驱动，CI 里也是这一步），再 `acdev check`、`acdev build`。跳过 `bun install` 直接 build 会报 `Could not resolve: "pg"`。
+从源码重建（在干净克隆上实测过）：先 `bun install --frozen-lockfile`（0.5 秒，装的是 `server.ts` 连数据库用的 `pg` 驱动，CI 里也是这一步），再 `acdev check`、`acdev build`。跳过 `bun install` 直接 build 会报 `Could not resolve: "pg"`。这套流程在 Linux 云主机和 Windows 桌面上各跑通一次（Windows 侧用 acdev 1.2.3-ces.11：`acdev check` 两项 ok、`acdev build` 146 秒出包），说明构建不依赖某个特定宿主。
 
 ## Changes
 
