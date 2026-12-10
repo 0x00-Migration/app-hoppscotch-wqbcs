@@ -552,6 +552,40 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
   expect(bar.collapsed).toBe(true)
   expect(bar.reopened).toBe(true)
 
+  // A short link the app hands out opens as the request itself. Upstream's
+  // landing lives on h.hoppscotch.io, which is not here, so the link used to
+  // land on the home page with nothing to show. Now the page is the request,
+  // and a code we do not know still falls through to the app.
+  const share = await win.evaluate<any>(`(async () => {
+    const body = JSON.stringify({
+      name: 'shared landing probe',
+      method: 'PATCH',
+      endpoint: 'http://acde.local/mock/landing',
+      params: [{ key: 'q', value: '1', active: true }],
+      headers: [{ key: 'x-probe', value: 'landing', active: true }],
+      body: '{"hello":"landing"}',
+    })
+    const created = await fetch('/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: 'mutation($r: String!) { createShortcode(request: $r) { id } }',
+        variables: { r: body },
+      }),
+    }).then((r) => r.json())
+    const code = created?.data?.createShortcode?.id || ''
+    const page = code ? await fetch('/' + code).then((r) => r.text()) : ''
+    const miss = await fetch('/ZZZZZZZZZZZZ').then((r) => r.text())
+    return { code, page, fallsThrough: miss.includes('id="app"') }
+  })()`)
+  expect(share.code).toMatch(/^[A-Za-z0-9_-]{8,24}$/)
+  expect(share.page).toContain('shared request')
+  expect(share.page).toContain('PATCH')
+  expect(share.page).toContain('http://acde.local/mock/landing')
+  expect(share.page).toContain('Copy as cURL')
+  expect(share.page.includes('id="app"')).toBe(false)
+  expect(share.fallsThrough).toBe(true)
+
   const backup = await win.evaluate<any>(`(async () => {
     const res = await fetch('/__backup')
     const body = await res.json()

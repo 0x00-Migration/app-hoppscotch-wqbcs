@@ -72,7 +72,7 @@ rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页六行全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（436.06 秒，119 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页六行全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（446.22 秒，126 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。删掉整个数据目录再来一遍（`acdev install` 54 秒），第一次启动 18 秒后 `backups/` 里就自己多了一份 16 KB 的导出——不需要谁记得点备份。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
@@ -116,6 +116,12 @@ acdev test e2e/acceptance.e2e.ts
    - 验：打开 `http://acde.local/__health`，多了一行 `backups`，写着「7 kept, newest …」与目录；`POST /__backup?full=1&save=1` 返回 `{ok: true, path, bytes}`，文件就在那一行指的目录里；连存 10 次，目录里仍是 7 个文件（新的留下，老的删掉）。
    - 也量过「重启不会多写一份」：最新一份还在 24 小时内时把应用重启两次，目录里仍是原来那几个文件（实测 3 → 3）。
    - 凭什么不算重复：它不是 `/__backup?full=1` 的别名——那个要人点、只存在于下载目录；这个是自动的、有保留策略、有固定的落盘位置，并且自检页与 e2e 都在盯它。
+
+9. **分享短链的落地页 `GET /<code>`**：Hoppscotch 的 Share request 会给出一条 12 位短链，但它的落地页在云上（`h.hoppscotch.io`），自托管这份里既没有那条路由也没有那个站，点开只会回到首页。现在服务端认这一跳：路径正好是一段 8–24 位短码、又不是应用自己的路由时，去 `Shortcode` 表里查；查到就把请求按人读得懂的样子摊开——名字、方法、完整 URL、查询参数、请求头、请求体，加一个 **Copy as cURL**（真能复制的 cURL，不是让你自己拼）和一个 Open Hoppscotch；查不到就照旧交给应用，`/settings`、`/profile`、`/import`、`/join-team`、`/oauth`、`/enter`、`/realtime`、`/admin` 这些路由一律不查库直接放行。页面不登录也能看（分享本来就是给还没登录的人看的），内容来自短链自己那一行，不再拼接。
+   - 验：登录后在请求菜单里 Share request（或 `Ctrl/Cmd+U`）拿一条短链，新开标签页打开 `http://acde.local/<code>`，看到的就是这条请求；点 Copy as cURL 粘到终端能直接发。把地址里的短码改一个字，回到应用首页（不是 404，也不是空白）。
+   - 语义：标题是请求名，`h1` 是请求名，读屏按「shared request <code>」念出它是哪一条；按钮各自有 `aria-label`。
+
+![分享短链的落地页：方法、URL、参数、请求头、请求体，加 Copy as cURL](docs/screenshots/shared-link.png)
 
 ## Manager AI
 
@@ -185,7 +191,7 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
-12. **分享短链只有一半，独立管理后台没有打包**：后端那条链是通的——`createShortcode(request:)` 建码、`shortcode(code:)` 能把请求解回来（实测拿到 `D3MDenFvfgCQ`，解回的 `request` 里就是原请求），界面里也有 `Shared Requests` 面板与请求菜单里的 Share request（快捷键 `Ctrl/Cmd+U`）；缺的是「打开短链」的落地：这份自托管构建的路由表里只有 `/`、`/settings`、`/profile`、`/import`、`/join-team`、`/oauth` 这些，被分享的 `http://acde.local/<code>` 会落到应用首页（HTTP 200，是外壳），云上那个 `h.hoppscotch.io` 落地页没有随包。所以「分享链接」只能写进能力清单，不能算可用功能，五条验收里也没有它。`/admin` 则是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，访问 `/admin` 看到的也是同一个应用而不是管理后台。
+12. **分享短链现在能打开，但只到「看清并复刻」为止；独立管理后台没有打包**：后端那条链本来就是通的——`createShortcode(request:)` 建码、`shortcode(code:)` 能把请求解回来，界面里也有 `Shared Requests` 面板与请求菜单里的 Share request（快捷键 `Ctrl/Cmd+U`）。缺的是落地：这份构建的 SPA 路由表里没有 `/<code>`，云上那个 `h.hoppscotch.io` 落地页也没随包，所以短链以前直接落到应用首页。现在由服务端接了这一跳（见 New features 第 9 条），页面上的内容取自短链表里那一行，不是二次渲染；再往前一步「点一下就把请求导入我的集合」没有做——Hoppscotch 前端没有对外暴露的导入钩子，硬塞要改前端包，代价和风险都大于这一条值。短链里的鉴权只有类型没有值（上游本来就不把 token 写进分享），页面上也照实写这一句。`/admin` 则是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，访问 `/admin` 看到的仍是同一个应用而不是管理后台。
 
 13. **备份是整库明文 JSON，份数按文件数算，不按体积算**：留 7 份意味着磁盘上最多有 7 个整库副本，库小的安装每个几十 KB，库大的安装会是大文件；文件权限 0600、目录在应用自己的数据目录里，但要不要留 7 份、放到哪，装的人自己决定不了——这两个数写死在 `server.ts` 顶部（`KEEP_BACKUPS`、`BACKUP_INTERVAL_MS`），改配置得重建包。库大到几十 MB 的安装应当先把它调小。
 
@@ -204,5 +210,5 @@ e2e/                   运行时里的端到端验收（acdev test）
 tools/                 打包与体检脚本
 upstream/              上游源码（2026.11.1，已打补丁，不含 .git）
 patches/               改动清单与说明
-docs/screenshots/      界面证据（登录、mock、自检页、入口条）
+docs/screenshots/      界面证据（登录、mock、自检页、入口条、分享短链）
 ```

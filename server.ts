@@ -1256,6 +1256,159 @@ function serveShell(): Promise<Response> {
   )
 }
 
+/**
+ * Shared requests. The app hands out short links (`/D3MDenFvfgCQ`), but their
+ * landing page lives on h.hoppscotch.io, which does not exist offline: opening
+ * one used to drop the reader on the app's home page with nothing to see. This
+ * answers the link here instead, with the request laid out and a Copy as cURL
+ * button, and leaves every other path to the app.
+ */
+const SPA_ROUTES = new Set([
+  "/settings",
+  "/profile",
+  "/import",
+  "/join-team",
+  "/oauth",
+  "/enter",
+  "/enter-redirect",
+  "/device-login",
+  "/realtime",
+  "/admin",
+])
+const SHORTCODE_RE = /^\/([A-Za-z0-9_-]{8,24})$/
+
+function esc(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+}
+
+function asList(value: unknown): { key: string; value: string }[] {
+  return Array.isArray(value)
+    ? value
+        .filter((entry) => entry && typeof entry === "object" && (entry as any).active !== false)
+        .map((entry: any) => ({ key: String(entry.key ?? ""), value: String(entry.value ?? "") }))
+    : []
+}
+
+function sharedRequestPage(document: any, code: string): string {
+  const request = (document ?? {}) as Record<string, any>
+  const name = String(request.name ?? "Shared request")
+  const method = String(request.method ?? "GET").toUpperCase()
+  const endpoint = String(request.endpoint ?? "")
+  const headers = asList(request.headers)
+  const params = asList(request.params)
+  const body = typeof request.body === "string" ? request.body : (request.body?.body ?? "")
+  const auth = request.auth?.authType && request.auth.authType !== "none" ? String(request.auth.authType) : ""
+
+  const curl = [
+    "curl",
+    method === "GET" && !body ? "" : `-X ${method}`,
+    ...headers.map((h) => (h.key ? `-H ${JSON.stringify(`${h.key}: ${h.value}`)}` : "")),
+    body ? `--data ${JSON.stringify(body)}` : "",
+    JSON.stringify(params.length ? `${endpoint}?${params.map((p) => `${p.key}=${p.value}`).join("&")}` : endpoint),
+  ]
+    .filter(Boolean)
+    .join(" ")
+
+  const rows = (list: { key: string; value: string }[]) =>
+    list.length === 0
+      ? `<p class="empty">none</p>`
+      : `<table>${list
+          .map((entry) => `<tr><th>${esc(entry.key)}</th><td>${esc(entry.value)}</td></tr>`)
+          .join("")}</table>`
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${esc(name)} — shared request</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 3rem 1.5rem; font: 15px/1.55 ui-sans-serif, system-ui, sans-serif;
+        background: Canvas; color: CanvasText; }
+      main { max-width: 46rem; margin: 0 auto; }
+      h1 { margin: 0 0 .25rem; font-size: 1.35rem; }
+      .code { color: GrayText; font-size: .85rem; margin-bottom: 2rem; }
+      .line { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; margin-bottom: 1.5rem; }
+      .method { font-weight: 700; letter-spacing: .04em; }
+      .url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+      h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: GrayText;
+        margin: 2rem 0 .5rem; }
+      table { border-collapse: collapse; width: 100%; }
+      th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; vertical-align: top; }
+      th { width: 12rem; font-weight: 600; }
+      pre { background: color-mix(in srgb, CanvasText 6%, transparent); padding: .75rem 1rem; border-radius: 8px;
+        overflow: auto; font-size: .85rem; }
+      .empty { color: GrayText; margin: 0; }
+      .actions { display: flex; gap: .5rem; margin-top: 2.5rem; }
+      button, a.button { font: inherit; padding: .45rem .9rem; border-radius: 8px; cursor: pointer;
+        border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: transparent; color: inherit;
+        text-decoration: none; }
+      button:hover, a.button:hover { background: color-mix(in srgb, CanvasText 8%, transparent); }
+      .note { margin-top: 2rem; color: GrayText; font-size: .85rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>${esc(name)}</h1>
+      <p class="code">shared request <code>${esc(code)}</code></p>
+      <div class="line"><span class="method">${esc(method)}</span><span class="url">${esc(endpoint)}</span></div>
+      ${auth ? `<p class="note">Auth: ${esc(auth)} (values are not part of a shared request)</p>` : ""}
+      <h2>Query parameters</h2>
+      ${rows(params)}
+      <h2>Headers</h2>
+      ${rows(headers)}
+      <h2>Body</h2>
+      ${body ? `<pre id="body">${esc(body)}</pre>` : `<p class="empty">none</p>`}
+      <div class="actions">
+        <button id="copy" type="button" aria-label="Copy this request as a cURL command">Copy as cURL</button>
+        <a class="button" href="/" aria-label="Open Hoppscotch and build this request there">Open Hoppscotch</a>
+      </div>
+      <p class="note">This page is served by the app itself: the short link the app hands out has no other
+        landing page offline. The request comes from the link's own database row, so it is what the sender shared.</p>
+    </main>
+    <script type="module" src="/__acde-status.js"></script>
+    <script>
+      const curl = ${JSON.stringify(curl)};
+      document.getElementById("copy").addEventListener("click", async () => {
+        const button = document.getElementById("copy");
+        try {
+          await navigator.clipboard.writeText(curl);
+          button.textContent = "Copied";
+        } catch {
+          button.textContent = "Select the cURL below";
+        }
+        setTimeout(() => (button.textContent = "Copy as cURL"), 2500);
+      });
+    </script>
+  </body>
+</html>`
+}
+
+/** The page for a short link, or null when the code is not one of ours. */
+async function serveShortcode(code: string): Promise<Response | null> {
+  if (!booted || !databasePort) return null
+  let client: Awaited<ReturnType<typeof connectAs>> | null = null
+  try {
+    client = await connectAs("hoppscotch", databasePort)
+    const found = await client.query('SELECT "request" FROM "Shortcode" WHERE "id" = $1', [code])
+    if (found.rowCount === 0) return null
+    return new Response(sharedRequestPage(found.rows[0].request, code), {
+      headers: { "content-type": MIME[".html"], "cache-control": "no-cache" },
+    })
+  } catch (error) {
+    log("short link lookup failed:", error)
+    return null
+  } finally {
+    await client?.end().catch(() => {})
+  }
+}
+
 function serveStatic(url: URL): Promise<Response> {
   let pathname = decodeURIComponent(url.pathname)
 
@@ -1297,8 +1450,16 @@ function serveStatic(url: URL): Promise<Response> {
     return new Response(file, { headers })
   }
 
-  // No extension means a SPA route (/collections, /settings, …).
-  if (!extname(pathname)) return serveShell()
+  // No extension means a SPA route (/collections, /settings, …) or a short
+  // link the app handed out. A short link gets its own page; anything else is
+  // the app.
+  if (!extname(pathname)) {
+    const match = pathname.match(SHORTCODE_RE)
+    if (match && !SPA_ROUTES.has(pathname)) {
+      return serveShortcode(match[1]).then((page) => page ?? serveShell())
+    }
+    return serveShell()
+  }
 
   return new Response("not found", { status: 404 })
 }
