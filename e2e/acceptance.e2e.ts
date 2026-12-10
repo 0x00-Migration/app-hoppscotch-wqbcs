@@ -463,6 +463,22 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
   expect(health.body.counts.users).toBeGreaterThan(0)
   expect(health.body.counts.history_entries).toBeGreaterThan(0)
 
+  // The app copies its own database: one at the first start of each day, and one
+  // whenever someone asks for it. A fresh HOME has just booted, so there is one.
+  expect(health.body.backups.kept).toBeGreaterThan(0)
+  expect(health.body.backups.newest).toBeTruthy()
+  const savedBackup = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/__backup?full=1&save=1', { method: 'POST' })
+    return { status: res.status, body: await res.json() }
+  })()`)
+  expect(savedBackup.status).toBe(200)
+  expect(savedBackup.body.ok).toBe(true)
+  expect(savedBackup.body.path).toContain('/backups/')
+  expect(savedBackup.body.bytes).toBeGreaterThan(1000)
+  const afterBackup = await win.evaluate<any>(`(async () => (await (await fetch('/__health?format=json')).json()).backups)()`)
+  expect(afterBackup.kept).toBeGreaterThanOrEqual(2)
+  expect(afterBackup.newest > health.body.backups.newest).toBe(true)
+
   // The start page is gone: it removes itself once /__ready says the app can
   // take over, so a session that works must not sit under a leftover overlay.
   const overlay = await win.evaluate<any>(
@@ -921,7 +937,19 @@ test('a migration export restores onto a wiped install', async ({ app }) => {
     { title },
   )
   await sendRequest(win)
-  await sleep(2000)
+  // The page writes the history entry after the response comes back, so wait for
+  // it to appear instead of guessing a delay: the export has to carry it, and a
+  // sleeping test that exports too early fails for the wrong reason.
+  let historyRows = 0
+  for (let i = 0; i < 40 && historyRows === 0; i++) {
+    await sleep(500)
+    const seen = await gql<{ me: { RESTHistory: { id: string }[] } }>(
+      win,
+      'query { me { RESTHistory(take: 5) { id } } }',
+    )
+    historyRows = seen.me?.RESTHistory.length ?? 0
+  }
+  expect(historyRows).toBeGreaterThan(0)
 
   const full = await win.evaluate<any>(`(async () => {
     const res = await fetch('/__backup?full=1')
@@ -946,6 +974,7 @@ test('a migration export restores onto a wiped install', async ({ app }) => {
   expect(full.hashKind).toBe('argon2id')
   expect(full.counts.User).toBeGreaterThan(0)
   expect(full.counts.UserCollection).toBeGreaterThan(0)
+  expect(full.counts.UserHistory).toBeGreaterThan(0)
 
   const post = (query: string) => `(async () => {
     const res = await fetch('/__restore${query}', { method: 'POST', body: ${JSON.stringify(full.raw)} })

@@ -689,12 +689,20 @@ async function healthReport() {
     // An unreadable data directory is already reported by the database check.
   }
 
+  const kept = diskBackups()
+  const backups = {
+    kept: kept.length,
+    newest: kept[0] ? new Date(kept[0].savedAt).toISOString() : null,
+    directory: BACKUP_DIR,
+  }
+
   return {
     ok: checks.every((check) => check.ok),
     checkedAt: new Date().toISOString(),
     uptimeSeconds,
     counts,
     dataDir,
+    backups,
     checks,
   }
 }
@@ -784,6 +792,11 @@ ${report.checks
   .map(([key, value]) => `${value} ${key.replace(/_/g, " ")}`)
   .join(", ")}</td></tr>
 <tr><td>storage</td><td>${report.dataDir}</td></tr>
+<tr><td>backups</td><td>${
+  report.backups && report.backups.newest
+    ? `${report.backups.kept} kept, newest ${report.backups.newest} in <code>${report.backups.directory.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</code>`
+    : "none yet - one is written within a minute of the first start of each day"
+}</td></tr>
 </table>
 <p class="meta">Machine-readable: <code>?format=json</code>. Data export: <a href="/__backup">/__backup</a>, everything including credentials: <a href="/__backup?full=1">/__backup?full=1</a>, put one back: <a href="/__restore">/__restore</a>.</p>
 `
@@ -897,6 +910,70 @@ async function backupDumpFull() {
     }
   } finally {
     await client.end()
+  }
+}
+
+/**
+ * A copy of the database that the app takes by itself.
+ *
+ * `/__backup?full=1` and `/__restore` only help someone who remembered to
+ * export before the machine went away. Once a day the launcher writes the same
+ * file into the app data directory and keeps the last seven, so "I forgot" costs
+ * at most a day of requests instead of everything.
+ *
+ * It is the migration file, credentials included — it sits next to the database
+ * it copies, with 0600, which is the same exposure as the database itself.
+ */
+const BACKUP_DIR = join(DATA_DIR, "backups")
+const KEEP_BACKUPS = 7
+const BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000
+
+type DiskBackup = { path: string; bytes: number; savedAt: string }
+
+/** Kept backups, newest first. Unreadable directory reads as "none". */
+function diskBackups(): { path: string; bytes: number; savedAt: number }[] {
+  try {
+    return readdirSync(BACKUP_DIR)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(BACKUP_DIR, name)
+        const stats = statSync(path)
+        return { path, bytes: stats.size, savedAt: stats.mtimeMs }
+      })
+      .sort((left, right) => right.savedAt - left.savedAt)
+  } catch {
+    return []
+  }
+}
+
+async function writeBackupToDisk(): Promise<DiskBackup> {
+  const body = JSON.stringify(await backupDumpFull(), null, 2)
+  mkdirSync(BACKUP_DIR, { recursive: true })
+  // Milliseconds in the name: two saves in the same second are two files, not one
+  // silently overwriting the other.
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+  const path = join(BACKUP_DIR, `hoppscotch-migration-${stamp}.json`)
+  writeFileSync(path, body, { mode: 0o600 })
+  for (const old of diskBackups().slice(KEEP_BACKUPS)) {
+    try {
+      rmSync(old.path, { force: true })
+    } catch {
+      // A file that will not go is not a reason to fail the backup that worked.
+    }
+  }
+  log(`backup written: ${path} (${Math.round(body.length / 1024)} KB)`)
+  return { path, bytes: body.length, savedAt: new Date().toISOString() }
+}
+
+/** One backup a day, taken a moment after the boot that finds the old one stale. */
+async function autoBackup(): Promise<void> {
+  try {
+    const newest = diskBackups()[0]
+    if (newest && Date.now() - newest.savedAt < BACKUP_INTERVAL_MS) return
+    await writeBackupToDisk()
+  } catch (error) {
+    // The app must run even when the disk is full or the database is mid-move.
+    log("automatic backup skipped:", error)
   }
 }
 
@@ -1442,6 +1519,15 @@ const server = Bun.serve<BridgeData, {}>({
       try {
         await bootOnce()
         const full = url.searchParams.get("full") === "1"
+        // `save=1` is the same export, written to the app data directory
+        // instead of handled to the browser - the way to take one on a machine
+        // with no downloads folder, and what the daily job uses.
+        if (url.searchParams.get("save") === "1") {
+          const saved = await writeBackupToDisk()
+          return new Response(JSON.stringify({ ok: true, ...saved }, null, 2), {
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+          })
+        }
         const body = JSON.stringify(full ? await backupDumpFull() : await backupDump(), null, 2)
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")
         const name = full ? `hoppscotch-migration-${stamp}.json` : `hoppscotch-backup-${stamp}.json`
@@ -1599,10 +1685,12 @@ log(`serving on port ${server.port}`)
 // into the app as soon as the database and the backend are up.
 // Start the database and the backend right away: the window shows the startup
 // page meanwhile, and the page swaps in the app as soon as /__ready says so.
-void bootOnce().catch((error) => {
-  bootError = String(error)
-  log("boot failed:", error)
-})
+void bootOnce()
+  .then(() => autoBackup())
+  .catch((error) => {
+    bootError = String(error)
+    log("boot failed:", error)
+  })
 
 function shutdown() {
   shuttingDown = true
