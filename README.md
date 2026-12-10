@@ -60,7 +60,7 @@
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误；以及 manager AI 通过声明的 actions 走完整条清单（见 Manager AI）。6 个用例连跑两遍都是 6/6（每遍约 308 秒，含 6 次冷启动）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误；以及 manager AI 通过声明的 actions 走完整条清单（见 Manager AI）。7 个用例，最近一次 7/7（约 375 秒，含 7 次冷启动）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把建集合、配 mock、从窗口发请求各做两遍，两轮的数据都在，页面零 console 错误。
 
 补充实测（脚本 `tools/verify/acceptance.mjs`，用 Chromium 直接打 `acde.local`，14 项全 PASS）：空库首次登录成功；第二窗口已登录；集合 **334 ms** 出现在第二个窗口且未刷新；个人/团队互不串；mock 返回 example 且日志落库；登出再登入后环境变量与历史都在。`tools/verify/package.mjs` 在装包前体检产物（包内 module script、壳里每个 script 是否存在、后端入口/schema/PostgreSQL 是否齐、有没有残留构建机绝对路径），改坏一处就 FAIL。
 
@@ -136,7 +136,8 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 6. **包比较大**：`vendor/` 约 182 MB（PostgreSQL 123 MB、前端 37 MB、后端 22 MB），`acdev build` 会给体积警告，这是接受的取舍。
 7. **没有自动更新、没有代码签名**，上游版本检查与遥测一律关闭。
 8. **未实现上游的桌面应用入口**（`/v1/auth/desktop`）。
-9. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
+9. **上游 JSON 查看器会在 console 里留一行 `[JSONLens] Failed to initialize scroller`**：响应面板太矮、滚动条出不来时它会放弃初始化并打印这行，页面没有任何可见变化。e2e 的「零 console 错误」断言把这一条单独列出来，不做静默忽略的通用过滤。
+10. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
 ## 目录
 

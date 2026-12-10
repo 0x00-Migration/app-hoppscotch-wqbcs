@@ -291,14 +291,32 @@ export function install() {
   learnOnReach()
   pass(document)
 
+  // The page re-renders constantly while a request is typed or a list fills in.
+  // Work on what actually appeared instead of rescanning the whole document on
+  // every frame: a full pass drags the page down and once starved a live socket.
   let queued = false
-  const observer = new MutationObserver(() => {
-    if (queued) return
-    queued = true
-    requestAnimationFrame(() => {
-      queued = false
-      pass(document)
-    })
+  let lastFullPass = 0
+  const observer = new MutationObserver((records) => {
+    const added = []
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1) added.push(node)
+      }
+    }
+    if (!queued) {
+      queued = true
+      requestAnimationFrame(() => {
+        queued = false
+        for (const node of added) pass(node)
+        // Anything that only changed by being moved or re-labelled still needs
+        // the whole tree, but at most a few times a second.
+        const now = Date.now()
+        if (now - lastFullPass > 800) {
+          lastFullPass = now
+          pass(document)
+        }
+      })
+    }
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
 
