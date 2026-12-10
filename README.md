@@ -2,7 +2,7 @@
 
 把开源的 API 调试工具 Hoppscotch 迁成 Dopame OS 上装好即用的应用：一个窗口里是 Hoppscotch 的 Web 界面，窗口背后是它自己的 PostgreSQL 和 NestJS 后端，全部在这台机器上跑，不连任何外部服务。应用 id `hoppscotch`，入口 `http://acde.local/`。
 
-**如果只有五分钟**：装好打开 → 右下角入口条点 **Self check**（三行绿）→ 回到应用右上角 **Login** → **Continue with local account**，用 `judge@acme.dev` / `hoppscotch2026` 登录（首次即注册）→ 左侧 **＋** 建集合、存一个请求 → 集合里 **Mock server** → **New mock server**，把它的地址贴进地址栏 **Send**，返回存下的 example → 左上角工作区菜单 **New team**，再切回 **Personal Workspace** 看两边互不串 → 登出再用同一账号登入，历史与环境变量都在。五条验收就都过了；细节与每条的证据见下文。
+**如果只有五分钟**：装好打开 → 右下角入口条点 **Self check**（六行绿）→ 回到应用右上角 **Login** → **Continue with local account**，用 `judge@acme.dev` / `hoppscotch2026` 登录（首次即注册）→ 左侧 **＋** 建集合、存一个请求 → 集合里 **Mock server** → **New mock server**，把它的地址贴进地址栏 **Send**，返回存下的 example → 左上角工作区菜单 **New team**，再切回 **Personal Workspace** 看两边互不串 → 登出再用同一账号登入，历史与环境变量都在。五条验收就都过了；细节与每条的证据见下文。
 
 ## Upstream
 
@@ -72,9 +72,9 @@ rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（438.54 秒，116 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（439.45 秒，116 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
-冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
+冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。删掉整个数据目录再来一遍（`acdev install` 54 秒），第一次启动 18 秒后 `backups/` 里就自己多了一份 16 KB 的导出——不需要谁记得点备份。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
 在全新安装上把 8 个函数挨个走了一遍（`acdev install` → 删数据目录 → `acdev dev` → `acdev action`）：`sign_in` 建号成功、`create_collection` 返回集合 id、`save_request` 存下带 example 的请求、`create_mock_server` 给出 `http://acde.local/mock/rHMtiViVT9WM8`、`send_request` 打这个地址拿到 `200 {"ok":true}`（正是存下的 example）、`create_environment` 建成 `staging`、`create_team_workspace` 带 `collectionTitle` 时连团队集合一起返回、`list_workspace` 把两个集合、一个环境、两个团队全列了出来。`/__health` 随后报 `users: 1`、`personal_collections: 2`、`mock_servers: 1`。
 
@@ -92,9 +92,11 @@ acdev test e2e/acceptance.e2e.ts
 
 上游没有、这个版本加的东西。每条写清楚它是干什么的，以及怎么一步步验：
 
-1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接（并报出后端与 PostgreSQL 各自的常驻内存）、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500，脚本可以直接拿退出码判断。
-   - 验：地址栏打开 `http://acde.local/__health`，三行都是绿色 `ok`，下面列出条数；`http://acde.local/__health?format=json` 给同样的内容，机器可读。
+1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接（并报出后端与 PostgreSQL 各自的常驻内存）、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500（连同每日备份的份数与最新一份的时间），脚本可以直接拿退出码判断。
+   - 验：地址栏打开 `http://acde.local/__health`，六行都是绿色 `ok`：应用、数据库、后端、数据条数、数据目录、每日备份；`http://acde.local/__health?format=json` 给同样的内容，机器可读。
    - 故意弄坏一项再打开：在数据目录里 `kill` 掉 postgres 进程，刷新页面，第二行变 `failed` 并说明原因（几秒后启动器会把它拉回来，刷新又变绿）。
+
+![自检页：六行读数，全绿才算好；最后一行是每日备份](docs/screenshots/self-check.png)
 2. **账号数据导出 `GET /__backup`**：把账号拥有的一切打成一个 JSON 文件下载：个人集合与请求、环境变量、请求历史、团队与成员、团队集合与请求、mock server 与它的调用日志。迁机器前先存一份，不用对着界面截图。导出内容刻意不含密码哈希、刷新令牌、实例密钥——这个文件是拿来搬的，不是拿来泄的。
    - 验：地址栏打开 `http://acde.local/__backup`，浏览器直接下载 `hoppscotch-backup-<时间>.json`；打开文件，`counts` 里的数字和界面上看到的一致，`tables.users` 里只有 `uid / email / displayName / createdOn` 四个字段。
 3. **迁移导出与导入 `GET /__backup?full=1` + `GET/POST /__restore`**：上面那份导出是给人看的，搬机器需要的是整台库。`?full=1` 导出所有表的所有列（含 `User.localPassword` 里的 argon2 哈希与刷新令牌，文件本身就是凭据，`note` 里写明了），`/__restore` 把它装回去：没装过的干净实例直接 POST 即可，已经有账号的实例必须先 `?replace=1` 才会覆盖，否则返回 409 说明原因。装回时按行插入、外键挡住的行下一轮再试，最后逐表报告插入/跳过条数，装不进去的表列在 `leftover` 里而不是悄悄丢掉。
@@ -105,12 +107,12 @@ acdev test e2e/acceptance.e2e.ts
 6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**（和下一节 Callable 是同一件事）：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 7. **页面角落的入口条 `__acde-status.js`**：自检、备份、迁移导出、恢复这四个页面只存在于 URL 上，没人会去手输。右下角常驻一条半透明的小条，四个入口一字排开，左边一颗点反映当下状态（绿色 = `/__health` 回 `ok: true`，红色 = 有一项失败或启动器不答，悬停能看到具体读数），右边 `–` 可以收成一颗点。每 5 分钟自己复查一次，一次只发一个请求。
-   - 验：登录后看右下角，点 `Self check` 落到 `/__health`，返回就是绿色三行；把数据目录里的 postgres 杀掉，5 分钟内（或手动刷新那一页）点变红，悬停写"A check failed"。
+   - 验：登录后看右下角，点 `Self check` 落到 `/__health`，返回就是绿色六行；把数据目录里的 postgres 杀掉，5 分钟内（或手动刷新那一页）点变红，悬停写"A check failed"。
    - 语义：条本身是 `role="complementary"` + `aria-label="Install tools"`，四个链接各有 `aria-label="<名字> — <这句是干什么的>"`，`–` 是具名按钮，收起/展开会改自己的名字，manager AI 与读屏都不用看像素。
 
 ![右下角的入口条：一颗状态点、四个入口，可收起](docs/screenshots/status-bar.png)
 
-8. **每日自动备份 `?save=1`**：迁机器的文件（第 3 条那个）要人记得先导出，忘了就是全丢。启动器自己每天存一份到应用数据目录的 `backups/`，只留最近 7 份，文件名带毫秒，权限 0600；`GET/POST /__backup?full=1&save=1` 是同一个导出，写盘而不是交给浏览器，想马上存一份时用它。每天的那次是「启动时如果最近一份超过 24 小时就写一份」——单机应用不会一直开着，用启动做触发比定时器更可靠。
+8. **每日自动备份 `?save=1`**：迁机器的文件（第 3 条那个）要人记得先导出，忘了就是全丢。启动器自己每天存一份到应用数据目录的 `backups/`，只留最近 7 份，文件名带毫秒，权限 0600；`GET/POST /__backup?full=1&save=1` 是同一个导出，写盘而不是交给浏览器，想马上存一份时用它。每天的那次是「启动时如果最近一份超过 24 小时就写一份」，应用一直开着时另有每 6 小时一次的检查（到点才写，不到点什么都不做）——一次性的定时器靠不住，因为单机应用常被直接关掉，启动触发才是必达的那一次。
    - 验：打开 `http://acde.local/__health`，多了一行 `backups`，写着「7 kept, newest …」与目录；`POST /__backup?full=1&save=1` 返回 `{ok: true, path, bytes}`，文件就在那一行指的目录里；连存 10 次，目录里仍是 7 个文件（新的留下，老的删掉）。
    - 凭什么不算重复：它不是 `/__backup?full=1` 的别名——那个要人点、只存在于下载目录；这个是自动的、有保留策略、有固定的落盘位置，并且自检页与 e2e 都在盯它。
 
@@ -182,6 +184,8 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 
 12. **上游的分享短链和独立管理后台都没有打包**：这个 release 的自托管产物里，短链只剩下 `share_request` 这类翻译文案，没有对应实现，界面里也找不到 Share 入口（`document.querySelectorAll('button')` 里没有任何一个叫 Share），离线更没有 `h.hoppscotch.io` 可用；`/admin` 是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，而服务端对未知路径回应用外壳，所以访问 `/admin` 看到的是同一个应用而不是管理后台。这两项都不在五条验收里，也不是被我们删掉的。
 
+13. **备份是整库明文 JSON，份数按文件数算，不按体积算**：留 7 份意味着磁盘上最多有 7 个整库副本，库小的安装每个几十 KB，库大的安装会是大文件；文件权限 0600、目录在应用自己的数据目录里，但要不要留 7 份、放到哪，装的人自己决定不了——这两个数写死在 `server.ts` 顶部（`KEEP_BACKUPS`、`BACKUP_INTERVAL_MS`），改配置得重建包。库大到几十 MB 的安装应当先把它调小。
+
 ## 目录
 
 ```
@@ -197,4 +201,5 @@ e2e/                   运行时里的端到端验收（acdev test）
 tools/                 打包与体检脚本
 upstream/              上游源码（2026.11.1，已打补丁，不含 .git）
 patches/               改动清单与说明
+docs/screenshots/      界面证据（登录、mock、自检页、入口条）
 ```

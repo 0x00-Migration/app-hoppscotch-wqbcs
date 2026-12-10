@@ -1692,6 +1692,17 @@ void bootOnce()
     log("boot failed:", error)
   })
 
+// An install that stays open for weeks would otherwise back up once and then
+// never again: the boot trigger only fires on start. Every six hours is a
+// cheap "is today's backup there yet" question, and autoBackup does the writing
+// only when the newest file is a day old, so a long-running install gets its
+// daily copy too.
+const backupTimer = setInterval(() => {
+  if (booted) void autoBackup()
+}, 6 * 60 * 60 * 1000)
+// A timer must not be the reason the process stays alive when it is asked to go.
+backupTimer.unref?.()
+
 function shutdown() {
   shuttingDown = true
   try {
