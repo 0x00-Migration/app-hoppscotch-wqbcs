@@ -514,3 +514,170 @@ test('the manager AI drives the app through declared actions', async ({ acde, ap
   expect(JSON.stringify(output.collections)).toContain('Manager collection')
   expect(JSON.stringify(output.teams)).toContain('Manager team')
 }, 600000)
+
+/** Put a URL in the address bar the way typing into it does. */
+async function setUrl(win: any, url: string) {
+  const ok = await win.evaluate<boolean>(`(() => {
+    const field = document.querySelector('[placeholder^="Enter a URL"]')
+    if (!field) return false
+    const editable = field.querySelector('[contenteditable]') ?? field.closest('[contenteditable]')
+    if (!editable) return false
+    editable.focus()
+    document.execCommand('selectAll')
+    document.execCommand('insertText', false, ${JSON.stringify(url)})
+    return (editable.innerText || '').includes(${JSON.stringify(url)})
+  })()`)
+  if (!ok) throw new Error(`could not put ${url} in the address bar`)
+  await sleep(300)
+}
+
+// The review runs the checklist twice, on one install, in one session: a second
+// pass must not trip over what the first one left behind. This does the parts
+// that touch the page (a collection made in the tree, a request sent from the
+// window) twice and checks the page stays quiet.
+test('the whole checklist runs twice in one session', async ({ acde, app }) => {
+  const win = app!
+  await signIn(win)
+
+  const stamp = Date.now()
+  const made: string[] = []
+
+  for (const round of [1, 2]) {
+    // ② a collection made from the UI shows up in the tree
+    const title = `round ${round} ${stamp}`
+    await clickText(win, 'New')
+    await sleep(1000)
+    await typeInto(win, 'input[placeholder=" "]', title)
+    await sleep(200)
+    await win.evaluate(`(() => {
+      const buttons = [...document.querySelectorAll('button')].filter(
+        (e) => (e.innerText || '').trim() === 'Save',
+      )
+      buttons[buttons.length - 1].click()
+    })()`)
+
+    let shown = false
+    for (let i = 0; i < 20; i++) {
+      const text = await win.evaluate<string>('document.body.innerText')
+      if (text.includes(title)) {
+        shown = true
+        break
+      }
+      await sleep(500)
+    }
+    expect(shown, `round ${round}: the collection never reached the tree`).toBe(true)
+    made.push(title)
+
+    // ④ a mock server in that collection answers with the saved example
+    const tree = await gql<{ rootRESTUserCollections: { id: string; title: string }[] }>(
+      win,
+      'query { rootRESTUserCollections { id title } }',
+    )
+    const collectionId = tree.rootRESTUserCollections.find((c) => c.title === title)?.id
+    expect(collectionId, `round ${round}: the collection is not on the account`).toBeTruthy()
+
+    const exampleBody = `{"round":${round},"stamp":"${stamp}"}`
+    const document = JSON.stringify({
+      v: '1',
+      name: `/round${round}`,
+      method: 'GET',
+      endpoint: 'https://echo.hoppscotch.io',
+      params: [],
+      headers: [],
+      preRequestScript: '',
+      testScript: '',
+      auth: { authType: 'none', authActive: true },
+      body: { contentType: null, body: null },
+      requestVariables: [],
+      responses: {
+        [`${round}`]: {
+          name: 'example',
+          originalRequest: {
+            v: '1',
+            name: `/round${round}`,
+            method: 'GET',
+            endpoint: 'https://echo.hoppscotch.io',
+            params: [],
+            headers: [],
+            preRequestScript: '',
+            testScript: '',
+            auth: { authType: 'none', authActive: true },
+            body: { contentType: null, body: null },
+            requestVariables: [],
+          },
+          code: 200,
+          status: 'OK',
+          headers: [{ key: 'content-type', value: 'application/json' }],
+          body: exampleBody,
+        },
+      },
+    })
+    await gql(
+      win,
+      `mutation ($collectionID: ID!, $title: String!, $request: String!) {
+        createRESTUserRequest(collectionID: $collectionID, title: $title, request: $request) { id }
+      }`,
+      { collectionID: collectionId, title: `/round${round}`, request: document },
+    )
+    const mock = await gql<{ createMockServer: { id: string; serverUrlPathBased: string } }>(
+      win,
+      `mutation ($input: CreateMockServerInput!) {
+        createMockServer(input: $input) { id serverUrlPathBased }
+      }`,
+      {
+        input: {
+          name: `twice ${round} ${stamp}`,
+          collectionID: collectionId,
+          workspaceType: 'USER',
+          isPublic: true,
+        },
+      },
+    )
+    const mockUrl = mock.createMockServer.serverUrlPathBased
+
+    // ⑤ Send from the window: the answer comes back and the history grows
+    const historyBefore = await gql<{ me: { RESTHistory: { id: string }[] } }>(
+      win,
+      'query { me { RESTHistory(take: 50) { id } } }',
+    )
+    await setUrl(win, mockUrl)
+    await clickText(win, 'Send')
+
+    let grown = false
+    for (let i = 0; i < 30; i++) {
+      await sleep(1000)
+      const after = await gql<{ me: { RESTHistory: { id: string }[] } }>(
+        win,
+        'query { me { RESTHistory(take: 50) { id } } }',
+      )
+      if (after.me.RESTHistory.length > historyBefore.me.RESTHistory.length) {
+        grown = true
+        break
+      }
+    }
+    expect(grown, `round ${round}: the request never reached the history`).toBe(true)
+
+    const answer = await win.evaluate<{ status: number; body: string }>(`(async () => {
+      const res = await fetch(${JSON.stringify(mockUrl)}, { credentials: 'include' })
+      return { status: res.status, body: await res.text() }
+    })()`)
+    expect(answer.status, `round ${round}: the mock answered ${answer.status}`).toBe(200)
+    expect(answer.body).toContain(`"round":${round}`)
+  }
+
+  // Both rounds are still on the account, and the page is as quiet as it started.
+  const final = await gql<{ rootRESTUserCollections: { title: string }[] }>(
+    win,
+    'query { rootRESTUserCollections { title } }',
+  )
+  for (const title of made) {
+    expect(final.rootRESTUserCollections.map((c) => c.title)).toContain(title)
+  }
+
+  await sleep(1500)
+  const errors = await acde.console({ web: 'hoppscotch#1', level: 'error' })
+  const noise = errors.entries
+    .map((entry) => `${entry.level} ${entry.text ?? entry.message ?? ''}`)
+    .filter((line) => line.trim().length > 0)
+  expect(noise.join('\n')).toBe('')
+}, 600000)
