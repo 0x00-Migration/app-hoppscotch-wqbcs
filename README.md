@@ -93,7 +93,7 @@ acdev test e2e/acceptance.e2e.ts
 上游没有、这个版本加的东西。每条写清楚它是干什么的，以及怎么一步步验：
 
 1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接（并报出后端与 PostgreSQL 各自的常驻内存）、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500（连同每日备份的份数与最新一份的时间），脚本可以直接拿退出码判断。
-   - 验：地址栏打开 `http://acde.local/__health`，六行都是绿色 `ok`：应用、数据库、后端、数据条数、数据目录、每日备份；`http://acde.local/__health?format=json` 给同样的内容，机器可读。
+   - 验：地址栏打开 `http://acde.local/__health`，六行都是绿色 `ok`：应用、数据库、后端、数据条数、数据目录、每日备份；`http://acde.local/__health?format=json` 给的是同一份读数，机器可读：`checks`（应用、数据库、后端三行的 `name`/`ok`/`detail`）、`counts`（数据条数）、`dataDir`、`backups`，外加总的 `ok` 与 `uptimeSeconds`——页面上的后三行是这三个字段的渲染，不是另算的。
    - 故意弄坏一项再打开：在数据目录里 `kill` 掉 postgres 进程，刷新页面，第二行变 `failed` 并说明原因（几秒后启动器会把它拉回来，刷新又变绿）。
 
 ![自检页：六行读数，全绿才算好；最后一行是每日备份](docs/screenshots/self-check.png)
