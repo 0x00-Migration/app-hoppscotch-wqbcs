@@ -68,7 +68,7 @@ rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（436.31 秒，95 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（431.95 秒，95 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
@@ -78,13 +78,15 @@ acdev test e2e/acceptance.e2e.ts
 
 稳定性也实测过：`kill -9` 掉宿主 + 后端 + PostgreSQL 三个进程后冷启动，PostgreSQL 自行崩溃恢复，账号与两个集合都在；单独 `kill -9` PostgreSQL，4.3 秒内拉起新实例、后端不重启就重连；`kill -9` 后端由启动器重拉，页面不白屏。
 
+长时间待机也量过：应用开着不做操作，每 55 秒查一次 `/__health?format=json` 并带会话调一次 `me`，连续 12 轮（约 11 分钟）每一轮都 `ok: true`、查询都是 200；后端常驻内存 142–152 MB 来回波动（首轮 152、之后回落），PostgreSQL 一直 15 MB，没有单调上涨。这些数字现在也写在自检页上——「内存涨没涨」这种问题不该靠猜。
+
 后端的重拉策略是「按活多久判断」而不是「数到五次就放弃」：一个活了超过 60 秒的后端再崩，计数归零；短命崩溃才退避重试（1s、2s、4s… 最多 10s），连崩 8 次才停手，日志里写明停手的理由。重拉时订阅端口先清零，避免把新 socket 指到刚死掉的进程。实测在页面开着的情况下连 `kill -9` 后端四次：`/__health` 仍然 `ok: true`，`backend` 一项显示新端口在接受连接。
 
 ## New features
 
 上游没有、这个版本加的东西。每条写清楚它是干什么的，以及怎么一步步验：
 
-1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500，脚本可以直接拿退出码判断。
+1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接（并报出后端与 PostgreSQL 各自的常驻内存）、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500，脚本可以直接拿退出码判断。
    - 验：地址栏打开 `http://acde.local/__health`，三行都是绿色 `ok`，下面列出条数；`http://acde.local/__health?format=json` 给同样的内容，机器可读。
    - 故意弄坏一项再打开：在数据目录里 `kill` 掉 postgres 进程，刷新页面，第二行变 `failed` 并说明原因（几秒后启动器会把它拉回来，刷新又变绿）。
 2. **账号数据导出 `GET /__backup`**：把账号拥有的一切打成一个 JSON 文件下载：个人集合与请求、环境变量、请求历史、团队与成员、团队集合与请求、mock server 与它的调用日志。迁机器前先存一份，不用对着界面截图。导出内容刻意不含密码哈希、刷新令牌、实例密钥——这个文件是拿来搬的，不是拿来泄的。

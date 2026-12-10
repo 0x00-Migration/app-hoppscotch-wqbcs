@@ -665,10 +665,20 @@ async function healthReport() {
     checks.push({ name: "backend", ok: false, detail: "not started yet" })
   } else {
     const alive = await portTaken(nestPort)
+    // Memory is the number that tells a slow leak from a busy moment, so the
+    // two processes that hold the data report their own.
+    const nest = residentMb(nestChild?.pid)
+    const pg = residentMb(postgresPid())
+    const sizes = [
+      nest ? `backend ${nest} MB` : null,
+      pg ? `PostgreSQL ${pg} MB` : null,
+    ].filter(Boolean)
     checks.push({
       name: "backend",
       ok: alive,
-      detail: alive ? `NestJS accepting on 127.0.0.1:${nestPort}` : `nothing accepting on 127.0.0.1:${nestPort}`,
+      detail:
+        (alive ? `NestJS accepting on 127.0.0.1:${nestPort}` : `nothing accepting on 127.0.0.1:${nestPort}`) +
+        (sizes.length > 0 ? `, ${sizes.join(", ")}` : ""),
     })
   }
 
@@ -820,6 +830,29 @@ async function backupDump() {
     }
   } finally {
     await client.end()
+  }
+}
+
+/** PostgreSQL writes its own pid into the data directory; that is the truth. */
+function postgresPid() {
+  try {
+    const first = readFileSync(join(DATA_DIR, "postgres", "postmaster.pid"), "utf8").split("\n")[0]
+    const pid = Number(first.trim())
+    return Number.isFinite(pid) && pid > 0 ? pid : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Resident set of a pid, read from the kernel rather than guessed. */
+function residentMb(pid: number | undefined) {
+  if (!pid) return 0
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8")
+    const match = status.match(/VmRSS:\s+(\d+)\s+kB/)
+    return match ? Math.round(Number(match[1]) / 1024) : 0
+  } catch {
+    return 0
   }
 }
 
