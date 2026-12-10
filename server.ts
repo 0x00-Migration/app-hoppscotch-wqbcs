@@ -313,9 +313,46 @@ async function startDatabase(): Promise<number> {
 
   child.stdout?.on("data", (data) => process.stdout.write(`[postgres] ${data}`))
   child.stderr?.on("data", (data) => process.stdout.write(`[postgres] ${data}`))
-  child.on("exit", (code) => {
-    if (code !== 0 && code !== null) log(`PostgreSQL exited with code ${code}`)
-  })
+
+  // If PostgreSQL is killed from outside (an out-of-memory kill, a user with a
+  // shell), nothing else in the app can accept a request. The backend keeps its
+  // Prisma pool and reconnects on its own, so bringing the server back is
+  // enough; the data directory is already on disk and recovers itself.
+  let restarts = 0
+  const supervise = (running: ReturnType<typeof spawn>) => {
+    running.on("exit", (code) => {
+      databaseChild = null
+      if (shuttingDown) return
+      if (code === 0) return
+
+      restarts += 1
+      if (restarts > 5) {
+        log(`PostgreSQL exited ${restarts} times, giving up (code ${code})`)
+        return
+      }
+
+      const delay = Math.min(1000 * restarts, 5000)
+      log(`PostgreSQL exited (code ${code}), restarting it in ${delay} ms`)
+      setTimeout(() => {
+        launchPostgres()
+        waitForDatabase(port)
+          .then(() => log(`PostgreSQL is back on 127.0.0.1:${port}`))
+          .catch((error) => log(`PostgreSQL did not come back: ${String(error)}`))
+      }, delay)
+    })
+  }
+  const launchPostgres = () => {
+    const next = spawn(postgres.command, postgres.args, {
+      cwd: DATA_DIR,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    next.stdout?.on("data", (data) => process.stdout.write(`[postgres] ${data}`))
+    next.stderr?.on("data", (data) => process.stdout.write(`[postgres] ${data}`))
+    databaseChild = next
+    supervise(next)
+  }
+  databaseChild = child
+  supervise(child)
 
   await waitForDatabase(port)
   writeFileSync(portFile, String(port))
@@ -394,6 +431,8 @@ async function prepareDatabase(port: number) {
 
 let nestChild: ChildProcessWithoutNullStreams | null = null
 let shuttingDown = false
+/** The live PostgreSQL process, so a restart replaces the right handle. */
+let databaseChild: ReturnType<typeof spawn> | null = null
 
 /** Start the NestJS server, and bring it back if it stops on its own. */
 async function startBackend(port: number, dbPort: number) {

@@ -112,6 +112,9 @@ acdev test e2e/acceptance.e2e.ts
 - **断言方式**：核对页面文字（`Personal Workspace`、集合名、环境名、`echo.hoppscotch.io`）与 GraphQL 查询结果（`me.history`、`mockServerLogs`），并逐条记录耗时。窗口 B 还预先打了一个 `window.__marker`，用来证明它确实没被刷新过。
 - **e2e 最近结果**：5 个用例全过，连跑两遍都是 5/5（每个用例含一次冷启动，47–57 秒）。上面那份 14 项全 PASS 的结果来自 Chromium 脚本在干净库上的运行，两者互相独立。
 - **旧脚本的结果（14 项全 PASS）**：① 空库首次登录成功；① 第二窗口已登录；② 集合 **334 ms** 出现在第二个窗口且未刷新；③ 个人／团队工作区互不串，切回后个人集合仍在；④ mock server 创建、`/mock/<subdomain>/probe` 返回保存的 example 且日志落库；⑤ `/proxy` 发请求 200，登出再登入后环境变量与历史都还在。
+- **断电与强杀**：登录后建了 `persist-check` 和 `before-crash` 两个集合，然后 `kill -9` 掉宿主、应用后端和 PostgreSQL 三个进程（模拟直接拔电/强制退出），再冷启动：PostgreSQL 自己完成崩溃恢复，两个集合和账号都还在，页面正常可用。这不是「正常退出」路径，数据库没来得及干净关闭。
+- **数据库被杀死**：`kill -9` 掉 PostgreSQL 主进程后 4.3 秒内启动器拉起了新的实例（日志 `PostgreSQL exited (code null), restarting it in 1000 ms` → `PostgreSQL is back on 127.0.0.1:55432`），后端不需要重启就重新连上，两个集合都还在。最多自动重试 5 次，之后停手并在日志里说明。
+- **后端被杀死**：`kill -9` 掉后端进程后，启动器会重新拉起一个新的（日志里 `the backend exited (code null), restarting it`），页面不白屏，刷新后照常可用。
 - **也验过的**：GraphQL 订阅桥（`connection_ack` + `data` 帧）、`acdev check` / `acdev build` 通过、以 root 启动时 PostgreSQL 的降权路径（`setpriv`）可用。
 - **没验到的部分**：这台机器没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包，所以**真正的干净机首次安装**依然没有点过。另外单应用 dev 会话里一个应用只占一个窗口（第二个窗口要桌面会话才有），所以「两窗同时在线」只用订阅通道 + 旧脚本的双窗口验证过，没有在运行时里同时开两个窗口截图。
 
@@ -122,7 +125,7 @@ acdev test e2e/acceptance.e2e.ts
 1. **只有本地账号登录**。Google / GitHub / Microsoft OAuth 和魔法链接都不可用（离线机器上拿不到它们的回调，也没有邮件服务）。上游的「Continue with Google」等入口在界面上不出现。
 2. **没有邮件能力**。上游的邀请成员、找回密码靠发信，本版本没有配 SMTP，这些入口发出的邮件不会到达。
 3. **没有浏览器扩展和桌面 agent**。上游靠它们发不受 CORS 限制的请求；这里用应用自带的 `/proxy` 代替，并且**已设为默认拦截器**。这意味着请求实际由本机发出，页面里的「浏览器」拦截器仍在但只适用于同源请求。
-4. **不是多用户服务器**。这是单机应用：数据库、密钥都在这台机器上，`DATA_ENCRYPTION_KEY` 首次启动时随机生成。把数据目录拷到别的机器仍能读，但没有账号体系之外的隔离。
+4. **不是多用户服务器**。这是单机应用：数据库就在应用数据目录里，`DATA_ENCRYPTION_KEY` 首次启动时随机生成、存成同目录下的 `secret.key`（权限 0600）。因为密钥和数据在一起，**整个数据目录一起搬走**（`postgres/` 加 `secret.key`）换台机器还能读；只拷 `postgres/` 而不带 `secret.key`，加密过的字段就解不开。
 5. **首次启动慢**。第一次要 `initdb`（约 3–10 秒）再跑 23 个迁移，界面出来大约 15–30 秒；之后启动约 3–5 秒。
 6. **包比较大**。`vendor/` 合计约 182 MB（PostgreSQL 123 MB、前端 37 MB、后端单文件加 sidecar 22 MB），`acdev build` 会给一条体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。Linux 版 PostgreSQL 的 `libicudata` 有三份同名副本（包里存的是实体文件而不是符号链接），想省这几十兆需要重新组织 `vendor/pg`，暂时没做。
 7. **没有自动更新、没有代码签名**。上游的版本检查、遥测一律关闭。
