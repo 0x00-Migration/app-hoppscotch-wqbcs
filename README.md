@@ -84,7 +84,7 @@ acdev test e2e/acceptance.e2e.ts
 
 稳定性也实测过：`kill -9` 掉宿主 + 后端 + PostgreSQL 三个进程后冷启动，PostgreSQL 自行崩溃恢复，账号与两个集合都在；单独 `kill -9` PostgreSQL，4.3 秒内拉起新实例、后端不重启就重连；`kill -9` 后端由启动器重拉，页面不白屏。
 
-长时间待机也量过：应用开着不做操作，每 55 秒查一次 `/__health?format=json` 并带会话调一次 `me`，连续 12 轮（约 11 分钟）每一轮都 `ok: true`、查询都是 200；后端常驻内存 142–152 MB 来回波动（首轮 152、之后回落），PostgreSQL 一直 15 MB，没有单调上涨。这些数字现在也写在自检页上——「内存涨没涨」这种问题不该靠猜。
+长时间待机也量过两轮：早先 12 轮（约 11 分钟）；最终这份包上又跑了一轮 32 次（约 30 分钟，21:46→22:15），每次查 `/__health?format=json`，32 次全是 `ok: true`、HTTP 200，后端常驻内存 144 → 132 → 126 MB 收敛后不再涨（末 20 次一直是 126），PostgreSQL 32 次都是 15 MB，应用进程 12–14 MB。这些数字现在也写在自检页上——「内存涨没涨」这种问题不该靠猜。
 
 后端的重拉策略是「按活多久判断」而不是「数到五次就放弃」：一个活了超过 60 秒的后端再崩，计数归零；短命崩溃才退避重试（1s、2s、4s… 最多 10s），连崩 8 次才停手，日志里写明停手的理由。重拉时订阅端口先清零，避免把新 socket 指到刚死掉的进程。实测在页面开着的情况下连 `kill -9` 后端四次：`/__health` 仍然 `ok: true`，`backend` 一项显示新端口在接受连接。
 
@@ -114,6 +114,7 @@ acdev test e2e/acceptance.e2e.ts
 
 8. **每日自动备份 `?save=1`**：迁机器的文件（第 3 条那个）要人记得先导出，忘了就是全丢。启动器自己每天存一份到应用数据目录的 `backups/`，只留最近 7 份，文件名带毫秒，权限 0600；`GET/POST /__backup?full=1&save=1` 是同一个导出，写盘而不是交给浏览器，想马上存一份时用它。每天的那次是「启动时如果最近一份超过 24 小时就写一份」，应用一直开着时另有每 6 小时一次的检查（到点才写，不到点什么都不做）——一次性的定时器靠不住，因为单机应用常被直接关掉，启动触发才是必达的那一次。
    - 验：打开 `http://acde.local/__health`，多了一行 `backups`，写着「7 kept, newest …」与目录；`POST /__backup?full=1&save=1` 返回 `{ok: true, path, bytes}`，文件就在那一行指的目录里；连存 10 次，目录里仍是 7 个文件（新的留下，老的删掉）。
+   - 也量过「重启不会多写一份」：最新一份还在 24 小时内时把应用重启两次，目录里仍是原来那几个文件（实测 3 → 3）。
    - 凭什么不算重复：它不是 `/__backup?full=1` 的别名——那个要人点、只存在于下载目录；这个是自动的、有保留策略、有固定的落盘位置，并且自检页与 e2e 都在盯它。
 
 ## Manager AI
@@ -150,10 +151,12 @@ acdev action hoppscotch create_collection '{"title":"Manager demo"}'
 acdev action hoppscotch save_request '{"collectionId":"<id>","title":"Probe","url":"http://acde.local/mock/<sub>","exampleBody":"{\"ok\":true}"}'
 acdev action hoppscotch create_mock_server '{"collectionId":"<id>","name":"demo mock"}'
 acdev action hoppscotch create_team_workspace '{"name":"Team A","collectionTitle":"Team requests"}'
-acdev action hoppscotch send_request '{"url":"https://echo.hoppscotch.io"}'
+acdev action hoppscotch send_request '{"url":"http://acde.local/mock/<sub>"}'   # 本机 mock，离线可用
 acdev action hoppscotch create_environment '{"name":"staging","variables":[{"key":"BASE_URL","value":"https://echo.hoppscotch.io"}]}'
 acdev action hoppscotch list_workspace '{}'
 ```
+
+（`send_request` 换成 `https://echo.hoppscotch.io` 也行，但那只在有网时通；离线机器上打本机 mock 更稳。）
 
 `send_request` 不写历史：历史条目是页面在响应回来后自己记的，函数只负责把请求发出去并回答结果。要让请求进历史，照上面第 5 条在页面里点一次 Send。
 
@@ -182,7 +185,7 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
-12. **上游的分享短链和独立管理后台都没有打包**：这个 release 的自托管产物里，短链只剩下 `share_request` 这类翻译文案，没有对应实现，界面里也找不到 Share 入口（`document.querySelectorAll('button')` 里没有任何一个叫 Share），离线更没有 `h.hoppscotch.io` 可用；`/admin` 是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，而服务端对未知路径回应用外壳，所以访问 `/admin` 看到的是同一个应用而不是管理后台。这两项都不在五条验收里，也不是被我们删掉的。
+12. **分享短链只有一半，独立管理后台没有打包**：后端那条链是通的——`createShortcode(request:)` 建码、`shortcode(code:)` 能把请求解回来（实测拿到 `D3MDenFvfgCQ`，解回的 `request` 里就是原请求），界面里也有 `Shared Requests` 面板与请求菜单里的 Share request（快捷键 `Ctrl/Cmd+U`）；缺的是「打开短链」的落地：这份自托管构建的路由表里只有 `/`、`/settings`、`/profile`、`/import`、`/join-team`、`/oauth` 这些，被分享的 `http://acde.local/<code>` 会落到应用首页（HTTP 200，是外壳），云上那个 `h.hoppscotch.io` 落地页没有随包。所以「分享链接」只能写进能力清单，不能算可用功能，五条验收里也没有它。`/admin` 则是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，访问 `/admin` 看到的也是同一个应用而不是管理后台。
 
 13. **备份是整库明文 JSON，份数按文件数算，不按体积算**：留 7 份意味着磁盘上最多有 7 个整库副本，库小的安装每个几十 KB，库大的安装会是大文件；文件权限 0600、目录在应用自己的数据目录里，但要不要留 7 份、放到哪，装的人自己决定不了——这两个数写死在 `server.ts` 顶部（`KEEP_BACKUPS`、`BACKUP_INTERVAL_MS`），改配置得重建包。库大到几十 MB 的安装应当先把它调小。
 

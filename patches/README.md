@@ -160,7 +160,10 @@ VITE_ALLOWED_AUTH_PROVIDERS=LOCAL
 | 文件 | 作用 |
 | --- | --- |
 | `acde.config.jsonc` | 应用清单：`entry: "/"`（所有导航都走后端）、`multiple: true`（允许第二个窗口）、`backend.files` 带上前端/后端/建库脚本/PostgreSQL |
-| `server.ts` | 启动器：`initdb` → 起 PostgreSQL → 建库并执行 `schema.sql` → 起 NestJS（退出即重启，最多 4 次）→ `Bun.serve` 发静态文件、转 `/v1` `/graphql` `/mock` `/proxy`、桥接 `ws /graphql` |
+| `server.ts` | 启动器：`initdb` → 起 PostgreSQL → 建库并执行 `schema.sql` → 起 NestJS（崩了按「活了多久」退避重拉，连崩 8 次停手）→ `Bun.serve` 发静态文件、转 `/v1` `/graphql` `/mock` `/proxy`、桥接 `ws /graphql`，并带 `/__health`、`/__backup[?full=1][&save=1]`、`/__restore` 与每日自动备份 |
+| `vendor/web/__acde-a11y.js` | 包内脚本：给图标按钮、对话框、开关、列表行补可读名字与角色（不改编译产物） |
+| `vendor/web/__acde-actions.js` | 包内脚本：8 个声明函数，manager AI 用它们直接办事（`acde.action`） |
+| `vendor/web/__acde-status.js` | 包内脚本：右下角入口条，一颗状态点 + 自检/备份/迁移导出/恢复 + 立刻存一份备份 |
 | `tools/bundle-backend.mjs` | 把 NestJS 的 2932 个模块打成 18 MB 单文件；原生模块（argon2、css-inline）与 Nest 的可选集成保持 external，打包后自动从 pnpm store 取出这五个 sidecar 放进 `vendor/app/node_modules`，邮件模板按 `dist/mailer` 或 `dist/src/mailer` 两种布局都能找到 |
 | `tools/rewrite-absolute-requires.mjs` | 编译产物里 `require("src/utils")` 这种绝对导入改写成相对路径，否则打包器会顺着 `baseUrl` 摸回 TypeScript 源码 |
 | `tools/pg/` | 下载并取出 PostgreSQL 19 的二进制，供 `vendor/pg/` 使用 |
