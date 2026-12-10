@@ -211,7 +211,7 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 8. **未实现上游的桌面应用入口**（`/v1/auth/desktop`）。
 9. **上游 JSON 查看器会在 console 里留一行 `[JSONLens] Failed to initialize scroller`**：响应面板太矮、滚动条出不来时它会放弃初始化并打印这行，页面没有任何可见变化。e2e 的「零 console 错误」断言把这一条单独列出来，不做静默忽略的通用过滤。
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
-11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
+11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。在这台机器上把剩下两条路也试过了，都走不通：`window.open('/')` 不会开出第二个窗口，运行时把当前窗口换成了新文档（页面确实重载，回来一切正常、`/__health` 仍 `ok: true`）；同源 `<iframe src="/">` 虽然不报错，但运行时把应用文档放进了另一个 origin，`contentDocument` 拿不到，读不出「里面是不是已登录」。
 
 12. **分享短链现在能打开，但只到「看清并复刻」为止；独立管理后台没有打包**：后端那条链本来就是通的——`createShortcode(request:)` 建码、`shortcode(code:)` 能把请求解回来，界面里也有 `Shared Requests` 面板与请求菜单里的 Share request（快捷键 `Ctrl/Cmd+U`）。缺的是落地：这份构建的 SPA 路由表里没有 `/<code>`，云上那个 `h.hoppscotch.io` 落地页也没随包，所以短链以前直接落到应用首页。现在由服务端接了这一跳（见 New features 第 9 条），页面上的内容取自短链表里那一行，不是二次渲染；再往前一步「点一下就把请求导入我的集合」没有做——Hoppscotch 前端没有对外暴露的导入钩子，硬塞要改前端包，代价和风险都大于这一条值。短链里的鉴权只有类型没有值（上游本来就不把 token 写进分享），页面上也照实写这一句。`/admin` 则是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，访问 `/admin` 看到的仍是同一个应用而不是管理后台。
 
