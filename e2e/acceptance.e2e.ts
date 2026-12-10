@@ -471,6 +471,52 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
   expect(overlay.present).toBe(false)
   expect(overlay.title).toContain('Hoppscotch')
 
+  // The corner bar is how a person finds the three pages this port adds. It has
+  // to name them, link to them, and say plainly whether the install is healthy.
+  const bar = await win.evaluate<any>(`(async () => {
+    const node = document.getElementById("acde-status-bar")
+    if (!node) return { present: false }
+    const dot = node.querySelector(".acde-dot")
+    for (let i = 0; i < 40 && dot.dataset.state !== "ok" && dot.dataset.state !== "bad"; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    const links = [...node.querySelectorAll("a")].map((a) => ({
+      label: (a.textContent || "").trim(),
+      href: a.getAttribute("href"),
+      name: a.getAttribute("aria-label") || "",
+    }))
+    const fold = node.querySelector("button")
+    fold.click()
+    const collapsed = node.dataset.collapsed === "1" && getComputedStyle(node.querySelector("a")).display === "none"
+    fold.click()
+    const reopened = node.dataset.collapsed === "0" && getComputedStyle(node.querySelector("a")).display !== "none"
+    return {
+      present: true,
+      role: node.getAttribute("role"),
+      region: node.getAttribute("aria-label"),
+      links,
+      dot: dot.dataset.state,
+      dotName: dot.getAttribute("aria-label"),
+      collapsed,
+      reopened,
+    }
+  })()`)
+  expect(bar.present).toBe(true)
+  expect(bar.role).toBe('complementary')
+  expect(bar.region).toBe('Install tools')
+  expect(bar.links.map((link: any) => `${link.label} ${link.href}`)).toEqual([
+    'Self check /__health',
+    'Backup /__backup',
+    'Move /__backup?full=1',
+    'Restore /__restore',
+  ])
+  // Every entry is named for a reader that never sees the bar, not just "link".
+  expect(bar.links.every((link: any) => link.name.length > link.label.length)).toBe(true)
+  expect(bar.dot).toBe('ok')
+  expect(bar.dotName).toBe('The install is healthy')
+  expect(bar.collapsed).toBe(true)
+  expect(bar.reopened).toBe(true)
+
   const backup = await win.evaluate<any>(`(async () => {
     const res = await fetch('/__backup')
     const body = await res.json()

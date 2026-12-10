@@ -70,7 +70,7 @@ rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（431.79 秒，97 个断言，就是这份提交 `a545214` 跑的）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（429.49 秒，106 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
@@ -101,6 +101,12 @@ acdev test e2e/acceptance.e2e.ts
 4. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
 5. **包内页面脚本 `__acde-a11y.js`**（和下一节 Manager AI 的 Operable 是同一件事，不重复算两条）：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157–175 个按钮/角色按钮未命名 0 个（数目随当时开了几个面板浮动，最新一次是 173/0）；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
 6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**（和下一节 Callable 是同一件事）：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
+
+7. **页面角落的入口条 `__acde-status.js`**：自检、备份、迁移导出、恢复这四个页面只存在于 URL 上，没人会去手输。右下角常驻一条半透明的小条，四个入口一字排开，左边一颗点反映当下状态（绿色 = `/__health` 回 `ok: true`，红色 = 有一项失败或启动器不答，悬停能看到具体读数），右边 `–` 可以收成一颗点。每 5 分钟自己复查一次，一次只发一个请求。
+   - 验：登录后看右下角，点 `Self check` 落到 `/__health`，返回就是绿色三行；把数据目录里的 postgres 杀掉，5 分钟内（或手动刷新那一页）点变红，悬停写"A check failed"。
+   - 语义：条本身是 `role="complementary"` + `aria-label="Install tools"`，四个链接各有 `aria-label="<名字> — <这句是干什么的>"`，`–` 是具名按钮，收起/展开会改自己的名字，manager AI 与读屏都不用看像素。
+
+![右下角的入口条：一颗状态点、四个入口，可收起](docs/screenshots/status-bar.png)
 
 ## Manager AI
 
@@ -174,8 +180,9 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 acde.config.jsonc      应用清单（entry、backend.files、heapMb、actions）
 server.ts              启动器：起数据库、起后端、发页面、转接口、桥接订阅
 icon.png               应用图标
-vendor/web/            前端产物（含 __acde-actions.js、__acde-a11y.js）
+vendor/web/            前端产物（含 __acde-status.js、__acde-actions.js、__acde-a11y.js）
 vendor/app/            后端单文件 + 邮件模板 + node_modules sidecar
+vendor/html/           外壳 HTML 的兜底副本（静态目录里没有 index.html 时用它，两份保持一致）
 vendor/db/schema.sql   建库脚本
 vendor/pg/             PostgreSQL 19（只提交 linux-x64）
 e2e/                   运行时里的端到端验收（acdev test）
