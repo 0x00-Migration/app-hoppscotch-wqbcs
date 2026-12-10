@@ -74,7 +74,7 @@ acdev test e2e/acceptance.e2e.ts
 
 `node tools/verify/package.mjs` 在这份 `.acde` 上逐项通过（壳里 4 个 script 都在包里、schema 与 PostgreSQL 都在、argon2 旁载在）。
 
-补充实测（脚本 `tools/verify/acceptance.mjs`，用 Chromium 直接打 `acde.local`，14 项全 PASS）：空库首次登录成功；第二窗口已登录；集合 **334 ms** 出现在第二个窗口且未刷新；个人/团队互不串；mock 返回 example 且日志落库；登出再登入后环境变量与历史都在。`tools/verify/package.mjs` 在装包前体检产物（包内 module script、壳里每个 script 是否存在、后端入口/schema/PostgreSQL 是否齐、有没有残留构建机绝对路径），改坏一处就 FAIL。
+补充实测（脚本 `tools/verify/acceptance.mjs`，用 Chromium 直接打 `acde.local`，14 项全 PASS；它需要先 `bun add -d playwright-core`，而且只有运行时把 `acde.local` 绑成 HTTP 端口时才能跑——本机开发机云主机上 `acde.local` 走 unix socket，这个脚本是在绑了端口的 Windows 桌面上跑的，e2e 才是现在每次都跑的那套）：空库首次登录成功；第二窗口已登录；集合 **334 ms** 出现在第二个窗口且未刷新；个人/团队互不串；mock 返回 example 且日志落库；登出再登入后环境变量与历史都在。`tools/verify/package.mjs` 在装包前体检产物（包内 module script、壳里每个 script 是否存在、后端入口/schema/PostgreSQL 是否齐、有没有残留构建机绝对路径），改坏一处就 FAIL。
 
 稳定性也实测过：`kill -9` 掉宿主 + 后端 + PostgreSQL 三个进程后冷启动，PostgreSQL 自行崩溃恢复，账号与两个集合都在；单独 `kill -9` PostgreSQL，4.3 秒内拉起新实例、后端不重启就重连；`kill -9` 后端由启动器重拉，页面不白屏。
 
