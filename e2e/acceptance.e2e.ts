@@ -463,6 +463,14 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
   expect(health.body.counts.users).toBeGreaterThan(0)
   expect(health.body.counts.history_entries).toBeGreaterThan(0)
 
+  // The start page is gone: it removes itself once /__ready says the app can
+  // take over, so a session that works must not sit under a leftover overlay.
+  const overlay = await win.evaluate<any>(
+    `({ present: !!document.getElementById("acde-boot"), title: document.title })`,
+  )
+  expect(overlay.present).toBe(false)
+  expect(overlay.title).toContain('Hoppscotch')
+
   const backup = await win.evaluate<any>(`(async () => {
     const res = await fetch('/__backup')
     const body = await res.json()
