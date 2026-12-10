@@ -82,7 +82,7 @@ server.ts ── 静态文件 + SPA 回退（页面本身是包里的文件，�
 - **同源**。页面、接口、WebSocket 都在 `acde.local` 一个源下，鉴权 cookie 不需要 CORS / SameSite 例外，订阅握手也能带上 cookie。页面里的请求都在 `server.ts` 里按前缀转给内嵌后端。
 - **后端自己 `listen`**。Dopame 会把后端的 TCP 端口换成 unix socket，而 GraphQL 订阅需要接管 WebSocket upgrade，所以 `server.ts` 用 `Bun.serve` 自己起服务、自己桥接 upgrade。
 - **订阅不用 Nest 自带的那套**。`@nestjs/graphql` 的 `GqlSubscriptionService` 把 `ws` 挂到 `node:http` 的 server 上；在 Bun 里 `upgrade` 事件会触发、`HTTP/1.1 101 Switching Protocols` 也确实写了 socket，但字节永远 flush 不到对端，浏览器握手永远完不成（用裸 socket 客户端可以直接复现）。所以后端进程里另外起了一个 `Bun.serve`（`src/bun-graphql-ws.ts`），复用已经建好的 GraphQL schema、`GqlAuthGuard` 和 cookie 上下文，说前端 `SubscriptionClient` 用的 `subscriptions-transport-ws` 协议；`server.ts` 把浏览器这条 socket 桥到它上面。
-- **数据库随包**。上游支持 PostgreSQL，这里把 PostgreSQL 19 的可执行文件和库一起打进包里，首次启动 `initdb` 建集群、建库、执行 `schema.sql`，之后每次启动只做健康检查。数据目录在 `ACDE_APP_DATA`，应用升级不会丢。
+- **数据库随包**。上游支持 PostgreSQL，这里把 PostgreSQL 19 的可执行文件和库一起打进包里，首次启动 `initdb` 建集群、建库、执行 `schema.sql`，之后每次启动只做健康检查。数据目录在 `ACDE_APP_DATA`（`~/.local/share/acde/apps/hoppscotch`，和包目录 `~/.local/share/acde/packages/hoppscotch` 是两个地方），应用升级、重装都不会碰它——实测 `acdev install` 重装一次之后，原来的 `postgres/` 和 `secret.key` 还在原地。
 - **登录自己实现**。上游的登录只有魔法链接和 Google / GitHub / Microsoft OAuth，在离线机器上用不了，所以加了一个本地账号：`POST /v1/auth/local`，密码用 argon2 存 `User.localPassword`，登录后仍然走上游原来的 cookie 会话。
 
 ## 五条核心功能在本版本里的状态
