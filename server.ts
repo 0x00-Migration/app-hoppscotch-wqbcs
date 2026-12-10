@@ -207,7 +207,8 @@ async function startDatabase(): Promise<number> {
   if (!existsSync(join(binDir, exe("postgres")))) {
     throw new Error(
       `PostgreSQL binaries are missing at ${binDir}. ` +
-        `Run tools/fetch-postgres.ps1 (or set HOPP_PG_BIN) before building.`,
+        `The bundled PostgreSQL was not shipped with this checkout; see the ` +
+        `"Building" section of README.md (or set HOPP_PG_BIN to an existing install).`,
     )
   }
 

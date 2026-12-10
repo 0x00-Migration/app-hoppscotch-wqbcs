@@ -37,7 +37,7 @@ cd upstream && CI=1 pnpm --filter @hoppscotch/selfhost-web build
 cd upstream/packages/hoppscotch-backend
 DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder" pnpm prisma generate
 pnpm build                                               # nest build → dist
-pwsh -File ../../../tools/bundle-backend.ps1             # 打包、复制到 vendor/app、带上原生 sidecar
+node ../../../tools/bundle-backend.mjs                   # 打包、复制到 vendor/app、带上原生 sidecar
 
 # 3. 数据库结构（表结构变更后）
 #    把 prisma/migrations/*/migration.sql 按目录名拼接成 vendor/db/schema.sql
@@ -45,7 +45,7 @@ pwsh -File ../../../tools/bundle-backend.ps1             # 打包、复制到 ve
 
 `vendor/pg/` 是 PostgreSQL 19 的可执行文件与运行库。仓库里只提交了 `vendor/pg/linux-x64`（Dopame OS 用的就是这一份，约 123 MB）；Windows 版是本地开发时的便利，被 `.gitignore` 排除了。`vendor/db/schema.sql` 是上游 24 个数据库迁移拼成的一份建库脚本。
 
-`vendor/app/node_modules/` 里只有两个运行时外部依赖（共约 6 MB）：`argon2`（含各平台 `.node` 预编译，登录要用）和 `@css-inline/css-inline`（邮件模板渲染，Nest 启动期就会加载）。它们是 `main.js` 的 sidecar，不能省。
+`vendor/app/node_modules/` 里只有五个运行时外部依赖（共约 4.5 MB）：`argon2`（登录时的密码哈希）、`@css-inline/css-inline`（邮件模板渲染，Nest 启动期就会加载）以及它们依赖的 `node-gyp-build`、`@phc/format`、`css-inline` 的 linux-x64 原生包。它们是 `main.js` 的 sidecar，不能省；`tools/bundle-backend.mjs` 会从 pnpm store 里自动解析并复制。
 
 ## 它是怎么工作的
 
@@ -81,11 +81,18 @@ server.ts ── 静态文件 + SPA 回退
 
 ## 我是怎么验的
 
-- **环境**：Ubuntu 24.04、Bun 1.3.3、acdev 1.2.3。直接 `bun server.ts` 起整套（PostgreSQL 现场 `initdb`、建库、灌 `schema.sql`），`acde.local` 指到 `127.0.0.1`。
-- **界面**：无头 Chromium（Playwright）跑真实页面。两个窗口同一个浏览器 context 共享 cookie；建集合、建请求、切团队工作区、发请求、登出再登入，逐项核对页面文字和数据库里的行。
-- **mock**：curl 直接打 `/mock/<subdomain>/<path>`，再查 `mockServerLogs` 看日志有没有落库。
-- **每轮改动之后都重跑一遍**：根路径 200、登录 200、五条功能。
-- **没验到的部分**：这台机器上没有 Dopame 运行时（`acdev dev --desktop dopame` 装不了），所以窗口那一层是用 Chromium 直接打 `acde.local` 代替的；`acdev check` / `acdev build` 在 Linux 上通过，`.acde` 包的首次安装流程按 `acdev` 的契约走，但没有在真正的 Dopame 干净机上点过。
+验证脚本在仓库里：`tools/verify/acceptance.mjs`。它是唯一一份「能自己跑给我看」的证据，一条命令跑完五条功能：
+
+```bash
+BASE=http://acde.local CHROMIUM=/usr/bin/chromium node tools/verify/acceptance.mjs
+```
+
+- **冷启动**：先清空数据目录（`ACDE_APP_DATA`），再起 `bun server.ts`。第一次请求会现场 `initdb`、建库、灌 `schema.sql`，所以脚本面对的是一个**没有任何账号的空库**。
+- **真实路径**：全部通过页面操作完成，不预置数据库。用表单注册一个全新邮箱 → 第二个窗口打开就已登录 → 窗口 A 建集合、窗口 B 不刷新就能看到 → 建团队和工作区集合、来回切换 → 建 mock server 并用页面 `fetch` 打它的路径 → 发一个请求、建环境变量 → 清掉 cookie 和 localStorage、重新登录 → 历史和环境变量都还在。
+- **断言方式**：核对页面文字（`Personal Workspace`、集合名、环境名、`echo.hoppscotch.io`）与 GraphQL 查询结果（`me.history`、`mockServerLogs`），并逐条记录耗时。窗口 B 还预先打了一个 `window.__marker`，用来证明它确实没被刷新过。
+- **最近一次在干净库上的结果（14 项全 PASS）**：① 空库首次登录成功；① 第二窗口已登录；② 集合 **334 ms** 出现在第二个窗口且未刷新；③ 个人／团队工作区互不串，切回后个人集合仍在；④ mock server 创建、`/mock/<subdomain>/probe` 返回保存的 example 且日志落库；⑤ `/proxy` 发请求 200，登出再登入后环境变量与历史都还在。
+- **也验过的**：GraphQL 订阅桥（`connection_ack` + `data` 帧）、`acdev check` / `acdev build` 通过、以 root 启动时 PostgreSQL 的降权路径（`setpriv`）可用。
+- **没验到的部分**：这台机器上没有 Dopame 运行时（`acdev dev --desktop dopame` 装不了），所以窗口那一层是用 Chromium 直接打 `acde.local` 代替的；真正的干净机首次安装没有点过。
 
 ## 已知限制（说实话）
 
@@ -99,7 +106,8 @@ server.ts ── 静态文件 + SPA 回退
 6. **包比较大**。`vendor/` 合计约 183 MB（PostgreSQL 123 MB、前端 37 MB、后端单文件加 sidecar 23 MB），`acdev build` 会给一条体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。Linux 版 PostgreSQL 的 `libicudata` 有三份同名副本（包里存的是实体文件而不是符号链接），想省这几十兆需要重新组织 `vendor/pg`，暂时没做。
 7. **没有自动更新、没有代码签名**。上游的版本检查、遥测一律关闭。
 8. **管理后台可用但用途有限**：本版本只有一个账号，用户管理页面看到的就是你自己。
-9. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
+9. **控制台会有一条前端报错**：首屏加载时偶尔打印 `SyntaxError: "undefined" is not valid JSON`，来自前端某处读到未初始化的本地存储键。没有弹窗、不影响任何功能（同一时刻所有请求都正常），是前端产物里的历史遗留，修它需要重打 36 MB 的前端包，本次没做。
+10. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
 
 ## 相对上游改了什么
 

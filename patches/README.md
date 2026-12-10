@@ -65,6 +65,18 @@ export const GqlUser = createParamDecorator(
 
 `"bcrypt": "6.0.0"` → `"bcryptjs": "3.0.2"`。
 
+### `src/bun-graphql-ws.ts`（新增）+ `src/main.ts`
+
+在 Nest 监听的端口之外，再起一个 `Bun.serve` 上的 WebSocket 端点，自己实现 `subscriptions-transport-ws` 协议（`connection_init` / `connection_ack` / `start` / `data` / `complete`），schema 直接用 `GraphQLSchemaHost` 里已经建好的那一份，鉴权复用 `GqlAuthGuard` 与同一套 cookie。
+
+为什么：Nest 自带的 `GqlSubscriptionService` 把 `ws.handleUpgrade` 挂在 `httpAdapter.getHttpServer()` 上，在 Bun 的 Node 兼容层里 101 响应写进 socket 却永远不 flush——浏览器收不到 `connection_ack`，于是集合变更、成员变更这类订阅全部静默失效（前端也没有轮询兜底）。同一个 `http.createServer + ws` 在 Bun 下是好的，说明问题只在这一层。现在 `server.ts` 解析启动日志里的 `[bun-graphql-ws] listening on 127.0.0.1:<port>`，把浏览器的 `ws://…/graphql` 桥过去。
+
+有一个必须记下来的坑：Bun 的 WebSocket 客户端只要传了 protocols 数组（`new WebSocket(url, ["graphql-ws"], { headers })`），自定义 header 会被丢掉；必须用单对象参数 `new WebSocket(url, { headers })`，否则拿不到 cookie，订阅一律 `auth/cookies_not_found`。
+
+### `src/mock-server/mock-server.model.ts` + `mock-server.resolver.ts`
+
+`mockServerLogs(mockServerID, take, skip)` 原来把 `mockServerID` 和 `@Args() OffsetPaginationArgs` 并列声明，全局 `ValidationPipe`（`whitelist + forbidNonWhitelisted`）会把它当成多余字段直接 400，页面上的 mock 日志面板打不开。改成 `FetchMockServerLogsArgs extends OffsetPaginationArgs`，把 `mockServerID` 收进同一个 DTO，再显式传 `{ skip, take }`。
+
 ## 前端（`upstream/packages/hoppscotch-common`、`hoppscotch-selfhost-web`）
 
 ### `src/platform/auth.ts`
@@ -141,7 +153,8 @@ VITE_ALLOWED_AUTH_PROVIDERS=LOCAL
 | --- | --- |
 | `acde.config.jsonc` | 应用清单：`entry: "/"`（所有导航都走后端）、`multiple: true`（允许第二个窗口）、`backend.files` 带上前端/后端/建库脚本/PostgreSQL |
 | `server.ts` | 启动器：`initdb` → 起 PostgreSQL → 建库并执行 `schema.sql` → 起 NestJS（退出即重启，最多 4 次）→ `Bun.serve` 发静态文件、转 `/v1` `/graphql` `/mock` `/proxy`、桥接 `ws /graphql` |
-| `tools/bundle-backend.ps1` | 把 NestJS 的 2932 个模块打成 18 MB 单文件；原生模块（argon2）与 Nest 的可选集成保持 external |
+| `tools/bundle-backend.mjs` | 把 NestJS 的 2932 个模块打成 18 MB 单文件；原生模块（argon2、css-inline）与 Nest 的可选集成保持 external，打包后自动从 pnpm store 取出这五个 sidecar 放进 `vendor/app/node_modules`，邮件模板按 `dist/mailer` 或 `dist/src/mailer` 两种布局都能找到 |
 | `tools/rewrite-absolute-requires.mjs` | 编译产物里 `require("src/utils")` 这种绝对导入改写成相对路径，否则打包器会顺着 `baseUrl` 摸回 TypeScript 源码 |
 | `tools/pg/` | 下载并取出 PostgreSQL 19 的二进制，供 `vendor/pg/` 使用 |
-| `vendor/db/schema.sql` | 23 个 prisma 迁移按目录名拼成的一份建库脚本 |
+| `vendor/db/schema.sql` | 24 个 prisma 迁移按目录名拼成的一份建库脚本 |
+| `tools/verify/acceptance.mjs` | 端到端验收：清空数据目录后，用真实浏览器把五条功能从注册开始走一遍，逐项打印 PASS/FAIL |
