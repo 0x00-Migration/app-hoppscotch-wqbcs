@@ -80,8 +80,14 @@ acdev test e2e/acceptance.e2e.ts
 
 **Operable（页面语义）**。上游所有图标按钮都硬编码 `aria-label="button"`（字面量），语义树里是一堆同名的 `button "button"`，靠名字分不出 Send / Save / More。改动集中在两支包内脚本，不改编译产物：
 
-- `vendor/web/__acde-a11y.js`：按 svg 形状指纹把图标映射成名字（静态表，形如 `i67evl_36 → Downloads`），`MutationObserver` 增量处理 SPA 重渲染；有文字的按钮删掉占位 `aria-label`，让文字成为名字；`[tabindex='0']` 的 div（头像）补 `role="button"` 与名字；按钮内已命名的装饰 svg 标 `aria-hidden`。
-- 也验证过：`acdev inspect` 输出里首页只剩 1 个未命名元素（那是个纯装饰 svg）。限制：没有 tooltip 又不在静态表里的图标拿不到名字；隐藏面板里的按钮仍是 `"button"`（不可见，不影响清单操作）。
+- `vendor/web/__acde-a11y.js`，五类改动：
+  1. 按 svg 形状指纹把图标映射成名字（静态表，形如 `i67evl_36 → Downloads`），`MutationObserver` 增量处理 SPA 重渲染；表里没有的图标，在指针或焦点到达时读应用自己的 tooltip 学一个名字。
+  2. 有文字的按钮删掉占位 `aria-label`，让文字成为名字；按钮内已命名的装饰 svg 标 `aria-hidden`。
+  3. 对话框按它自己的标题命名（`dialog "New Collection"`、`dialog "Configure Mock Server"`、`dialog "Save as"`、`dialog "New Environment"`），标题栏那个 X 叫 `Close`，行尾的删除图标叫 `Remove`。
+  4. 对话框里的开关（`Make Public`、`Set in environment`）原来是没有任何角色、只有文字的 div，补成 `role="button"`；集合树、历史列表里那些只有点击事件的 `div.cursor-pointer` 行补成 `role="button"` 并用行文字作名字（`button "persist-check"`），原来它们在语义树里是 `clickable`。
+  5. `[tabindex='0']` 的 div（头像）补 `role="button"` 与名字。
+- 验证：`acdev inspect` 里首页 158 个按钮/角色按钮，未命名 0 个；新建集合、配置 mock server、新建环境、保存请求四个对话框逐个打开核对，全是 `dialog "<标题>"` + 具名控件。
+- 限制：没有 tooltip 又不在静态表里的图标（只在个别下拉里出现）仍拿不到名字；隐藏面板里的按钮保持 `"button"`（不可见，不影响清单操作）。
 
 **Callable（声明的函数）**。`acde.config.jsonc` 的 `actions` 里声明了 8 个，5 条核心功能每条都至少有一个函数够到；处理器在 `vendor/web/__acde-actions.js`，用 `acde:actions` 的 `handle` 注册，全部走页面自己的 `/v1/auth/local`、`/graphql` 和 `/proxy`（不绕过应用本身）：
 

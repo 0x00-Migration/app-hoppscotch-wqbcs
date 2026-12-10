@@ -141,6 +141,66 @@ function pass(root) {
     else element.setAttribute("aria-label", "Button")
     named++
   }
+
+  // Dialogs show a heading but are usually a bare `role="dialog"`: name the
+  // dialog after its own heading, so it is announced as "New Collection" rather
+  // than an anonymous dialog.
+  for (const dialog of scope.querySelectorAll("[role='dialog'], dialog")) {
+    if ((dialog.getAttribute("aria-label") || "").trim()) continue
+    if (dialog.getAttribute("aria-labelledby")) continue
+    const heading = dialog.querySelector("h1, h2, h3, h4, h5, h6, [class*='title']")
+    const text = (heading?.innerText || "").trim().split("\n")[0]
+    if (text) {
+      dialog.setAttribute("aria-label", text)
+      named++
+    }
+  }
+
+  // Switches in dialogs ("Make Public") are a div with a cursor and a span,
+  // with no role at all: a label with no control. They behave like a button, so
+  // say so and let their text be the name.
+  for (const dialog of scope.querySelectorAll("[role='dialog'], dialog")) {
+    for (const element of dialog.querySelectorAll("div.cursor-pointer, span.cursor-pointer")) {
+      if (!(element instanceof HTMLElement) || element.getAttribute("role")) continue
+      if (element.querySelector("button, input, [role=button], [role=switch]")) continue
+      // The span inside it is part of the same control.
+      if (element.parentElement?.closest("[role=button]")) continue
+      if ((element.innerText || "").trim() === "") continue
+      element.setAttribute("role", "button")
+      named++
+    }
+  }
+
+  // Rows (a collection in the tree, a request in the history list) are a
+  // `div.cursor-pointer` with a click handler and no role: "clickable" is not a
+  // role, so name them as what they behave like.
+  for (const row of scope.querySelectorAll("div.cursor-pointer:not([role])")) {
+    if (!(row instanceof HTMLElement)) continue
+    if (row.closest("button")) continue
+    if (row.parentElement?.closest("div.cursor-pointer[role=button]")) continue
+    const text = (row.innerText || "").trim().split("\n")[0]
+    if (!text) continue
+    const rect = row.getBoundingClientRect()
+    if (rect.height === 0 || rect.height > 160) continue
+    row.setAttribute("role", "button")
+    row.setAttribute("aria-label", text)
+    named++
+  }
+
+  // Inside a dialog a nameless icon button is the close cross: every dialog here
+  // has exactly one, and leaving it as "button" hides the way out.
+  for (const dialog of scope.querySelectorAll("[role='dialog'], dialog")) {
+    const buttons = [...dialog.querySelectorAll("button")]
+    const first = buttons[0]
+    // The first button of a dialog is the cross in its header; the rest of the
+    // nameless ones sit at the end of an editable row and delete that row.
+    if (first && needsName(first) && nameButton(first, "Close")) named++
+    for (const button of buttons.slice(1)) {
+      if (!needsName(button)) continue
+      if ((button.innerText || "").trim() !== "") continue
+      if (nameButton(button, "Remove")) named++
+    }
+  }
   return named
 }
 
