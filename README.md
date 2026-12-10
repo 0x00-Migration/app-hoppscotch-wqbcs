@@ -12,6 +12,8 @@
 
 仓库布局和 guide 建议的一致：`upstream/` 原项目、`patches/` 改动说明、`acde.config.jsonc` 应用清单、`vendor/` 构建产物。适配层是根目录的 `server.ts`（启动随包的 PostgreSQL 与后端、反代接口、桥接 WebSocket、发页面），没有另建 `src/`，因为它要和 `acde.config.jsonc` 里的 `backend.entry` 对齐。
 
+从源码重建（在干净克隆上实测过）：先 `bun install --frozen-lockfile`（0.5 秒，装的是 `server.ts` 连数据库用的 `pg` 驱动，CI 里也是这一步），再 `acdev check`、`acdev build`。跳过 `bun install` 直接 build 会报 `Could not resolve: "pg"`。
+
 ## Changes
 
 改动的目的只有两个：让它能在离线的 Dopame OS 上跑起来，以及补一个离线可用的登录方式。业务逻辑没动。逐条出处见 [patches/README.md](./patches/README.md)。
@@ -165,8 +167,6 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 9. **上游 JSON 查看器会在 console 里留一行 `[JSONLens] Failed to initialize scroller`**：响应面板太矮、滚动条出不来时它会放弃初始化并打印这行，页面没有任何可见变化。e2e 的「零 console 错误」断言把这一条单独列出来，不做静默忽略的通用过滤。
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
-
-从源码重建（干净克隆上实测过）：先 `bun install --frozen-lockfile`（0.5 秒，装的是 `server.ts` 连数据库用的 `pg` 驱动，CI 里也是这一步），再 `acdev check`、`acdev build`。跳过 `bun install` 直接 build 会报 `Could not resolve: "pg"`。
 
 ## 目录
 
