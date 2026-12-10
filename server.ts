@@ -13,7 +13,11 @@
  *   3. start the NestJS server on another free loopback port
  *   4. serve the SPA and relay the traffic above
  */
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import {
+  spawn,
+  spawnSync,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { extname, join, normalize, resolve } from "node:path"
@@ -40,6 +44,72 @@ function log(...parts: unknown[]) {
 
 function exe(name: string) {
   return IS_WINDOWS ? `${name}.exe` : name
+}
+
+/** PostgreSQL refuses to run as root, so root hands it to an unprivileged uid. */
+const IS_ROOT =
+  !IS_WINDOWS && typeof process.getuid === "function" && process.getuid() === 0
+
+type DatabaseOwner = { uid: number; gid: number; name: string }
+
+/**
+ * The account the database runs as when the app itself was started by root.
+ *
+ * Nothing here needs a password or a login shell: the data directory is simply
+ * handed over (`chown`) and the server is started through `setpriv`, which is
+ * part of util-linux and present on every distribution Dopame targets.
+ */
+function databaseOwner(): DatabaseOwner | null {
+  if (!IS_ROOT) return null
+
+  const candidates: DatabaseOwner[] = []
+  try {
+    const passwd = readFileSync("/etc/passwd", "utf8")
+    for (const line of passwd.split("\n")) {
+      const fields = line.split(":")
+      if (fields.length < 4) continue
+      const [name, , uid, gid] = fields
+      const numericUid = Number(uid)
+      if (numericUid === 0) continue
+      candidates.push({ name, uid: numericUid, gid: Number(gid) })
+    }
+  } catch {
+    // fall through to the fixed nobody account below
+  }
+
+  return (
+    candidates.find((user) => user.name === "postgres") ??
+    candidates.find((user) => user.uid === 1000) ??
+    candidates.find((user) => user.name === "nobody") ??
+    (candidates.length > 0 ? candidates[0] : null) ?? { name: "nobody", uid: 65534, gid: 65534 }
+  )
+}
+
+const DB_OWNER = databaseOwner()
+
+/** `setpriv` wrapper: run a bundled PostgreSQL binary as {@link DB_OWNER}. */
+function databaseCommand(command: string, args: string[]) {
+  if (DB_OWNER === null) return { command, args }
+  return {
+    command: "setpriv",
+    args: [
+      `--reuid=${DB_OWNER.uid}`,
+      `--regid=${DB_OWNER.gid}`,
+      "--clear-groups",
+      command,
+      ...args,
+    ],
+  }
+}
+
+/** Give the database directory to {@link DB_OWNER} (only meaningful as root). */
+function ownDatabaseDirectory() {
+  if (DB_OWNER === null) return
+  ensureDir(DATA_DIR)
+  const result = spawnSync("chown", ["-R", `${DB_OWNER.uid}:${DB_OWNER.gid}`, DATA_DIR])
+  if (result.status !== 0) {
+    throw new Error(`could not hand ${DATA_DIR} to uid ${DB_OWNER.uid}`)
+  }
 }
 
 function ensureDir(path: string) {
@@ -84,7 +154,8 @@ function pgBinaryDir() {
 
 function run(command: string, args: string[], env: Record<string, string> = {}) {
   return new Promise<{ code: number; output: string }>((resolveRun) => {
-    const child = spawn(command, args, {
+    const wrapped = databaseCommand(command, args)
+    const child = spawn(wrapped.command, wrapped.args, {
       cwd: DATA_DIR,
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -155,9 +226,12 @@ async function startDatabase(): Promise<number> {
     }
   }
 
+  ownDatabaseDirectory()
+
   if (!existsSync(join(dataDir, "PG_VERSION"))) {
     ensureDir(dataDir)
     ensureDir(sockDir)
+    ownDatabaseDirectory()
 
     log("initialising the database cluster (first run, this takes a few seconds)")
     const init = await run(join(binDir, exe("initdb")), [
@@ -177,6 +251,7 @@ async function startDatabase(): Promise<number> {
     }
   }
 
+  ownDatabaseDirectory()
   ensureDir(sockDir)
   const port = await freePort()
 
@@ -201,7 +276,8 @@ async function startDatabase(): Promise<number> {
 
   // Its working directory is the data directory: a child that keeps the app's
   // own folder open would stop `acdev dev` from rebuilding it.
-  const child = spawn(join(binDir, exe("postgres")), args, {
+  const postgres = databaseCommand(join(binDir, exe("postgres")), args)
+  const child = spawn(postgres.command, postgres.args, {
     cwd: DATA_DIR,
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -257,6 +333,8 @@ async function prepareDatabase(port: number) {
     // reads that from its own settings table rather than from the environment.
     // A machine upgraded from an older build may also carry a stale list, so
     // the value is written on every start.
+    // The rate limiter reads its window from the same table; without these rows
+    // it starts with a NaN window (and logs a warning on every request).
     await app.query(`
       insert into "InfraConfig" ("id", "name", "value", "updatedOn", "isEncrypted", "lastSyncedEnvFileValue")
       values (gen_random_uuid()::text, 'VITE_ALLOWED_AUTH_PROVIDERS', 'LOCAL', now(), false, 'LOCAL')
@@ -265,6 +343,21 @@ async function prepareDatabase(port: number) {
             "updatedOn" = now(),
             "lastSyncedEnvFileValue" = 'LOCAL'
     `)
+
+    // A single person on one machine talks to this backend from one address, so
+    // the upstream window (100 requests per 10s) would throttle ordinary use.
+    for (const [name, value] of [
+      ["RATE_LIMIT_TTL", "60000"],
+      ["RATE_LIMIT_MAX", "10000"],
+    ]) {
+      await app.query(
+        `insert into "InfraConfig" ("id", "name", "value", "updatedOn", "isEncrypted")
+         values (gen_random_uuid()::text, $1, $2, now(), false)
+         on conflict ("name") do update
+           set "value" = $2, "updatedOn" = now()`,
+        [name, value],
+      )
+    }
   } finally {
     await app.end()
   }

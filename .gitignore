@@ -28,3 +28,4 @@ node_modules/
 # bundle is shipped prebuilt.
 !vendor/app/node_modules/
 !vendor/app/node_modules/**
+server.local.ts

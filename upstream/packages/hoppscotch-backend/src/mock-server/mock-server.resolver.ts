@@ -20,6 +20,7 @@ import {
   MockServerCollection,
   MockServerLog,
   FetchTeamMockServersArgs,
+  FetchMockServerLogsArgs,
 } from './mock-server.model';
 import * as E from 'fp-ts/Either';
 import { OffsetPaginationArgs } from 'src/types/input-types.args';
@@ -125,18 +126,12 @@ export class MockServerResolver {
   @UseGuards(GqlAuthGuard)
   async mockServerLogs(
     @GqlUser() user: AuthUser,
-    @Args({
-      name: 'mockServerID',
-      type: () => ID,
-      description: 'ID of the mock server',
-    })
-    mockServerID: string,
-    @Args() args: OffsetPaginationArgs,
+    @Args() args: FetchMockServerLogsArgs,
   ): Promise<MockServerLog[]> {
     const result = await this.mockServerService.getMockServerLogs(
-      mockServerID,
+      args.mockServerID,
       user.uid,
-      args,
+      { skip: args.skip, take: args.take },
     );
 
     if (E.isLeft(result)) throwErr(result.left);

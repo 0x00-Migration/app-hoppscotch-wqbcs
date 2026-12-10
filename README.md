@@ -33,15 +33,19 @@ acdev check          # 校验 acde.config.jsonc
 cd upstream && CI=1 pnpm --filter @hoppscotch/selfhost-web build
 # 产物在 upstream/packages/hoppscotch-selfhost-web/dist，复制到 vendor/web
 
-# 2. 后端（约 1 分钟，产物 18 MB 单文件）
-cd upstream/packages/hoppscotch-backend && pnpm build   # nest build → dist
-pwsh -File ../../../tools/bundle-backend.ps1            # 打包并复制到 vendor/app
+# 2. 后端（首次约 1 分钟，产物 18 MB 单文件）
+cd upstream/packages/hoppscotch-backend
+DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder" pnpm prisma generate
+pnpm build                                               # nest build → dist
+pwsh -File ../../../tools/bundle-backend.ps1             # 打包、复制到 vendor/app、带上原生 sidecar
 
 # 3. 数据库结构（表结构变更后）
 #    把 prisma/migrations/*/migration.sql 按目录名拼接成 vendor/db/schema.sql
 ```
 
-`vendor/pg/` 是 PostgreSQL 19 的可执行文件与运行库，按平台分目录（`linux-x64`、`darwin-arm64`、`win32-x64`）。`vendor/db/schema.sql` 是 23 个数据库迁移拼成的一份建库脚本。
+`vendor/pg/` 是 PostgreSQL 19 的可执行文件与运行库。仓库里只提交了 `vendor/pg/linux-x64`（Dopame OS 用的就是这一份，约 123 MB）；Windows 版是本地开发时的便利，被 `.gitignore` 排除了。`vendor/db/schema.sql` 是上游 24 个数据库迁移拼成的一份建库脚本。
+
+`vendor/app/node_modules/` 里只有两个运行时外部依赖（共约 6 MB）：`argon2`（含各平台 `.node` 预编译，登录要用）和 `@css-inline/css-inline`（邮件模板渲染，Nest 启动期就会加载）。它们是 `main.js` 的 sidecar，不能省。
 
 ## 它是怎么工作的
 
@@ -52,7 +56,7 @@ pwsh -File ../../../tools/bundle-backend.ps1            # 打包并复制到 ven
 server.ts ── 静态文件 + SPA 回退
    │        ├─ /v1、/graphql、/mock ──► 内嵌 NestJS（127.0.0.1 随机端口）
    │        ├─ /proxy ────────────────► 请求代理（页面发的请求都走它）
-   │        └─ ws /graphql ───────────► 转到 NestJS 的订阅通道
+   │        └─ ws /graphql ───────────► 转到后端进程里 Bun 原生 WebSocket 订阅服务
    ▼
 内嵌 PostgreSQL 19（127.0.0.1 随机端口，数据在应用数据目录）
 ```
@@ -61,6 +65,7 @@ server.ts ── 静态文件 + SPA 回退
 
 - **同源**。页面、接口、WebSocket 都在 `acde.local` 一个源下，鉴权 cookie 不需要 CORS / SameSite 例外，订阅握手也能带上 cookie。页面里的请求都在 `server.ts` 里按前缀转给内嵌后端。
 - **后端自己 `listen`**。Dopame 会把后端的 TCP 端口换成 unix socket，而 GraphQL 订阅需要接管 WebSocket upgrade，所以 `server.ts` 用 `Bun.serve` 自己起服务、自己桥接 upgrade。
+- **订阅不用 Nest 自带的那套**。`@nestjs/graphql` 的 `GqlSubscriptionService` 把 `ws` 挂到 `node:http` 的 server 上；在 Bun 里 `upgrade` 事件会触发、`HTTP/1.1 101 Switching Protocols` 也确实写了 socket，但字节永远 flush 不到对端，浏览器握手永远完不成（用裸 socket 客户端可以直接复现）。所以后端进程里另外起了一个 `Bun.serve`（`src/bun-graphql-ws.ts`），复用已经建好的 GraphQL schema、`GqlAuthGuard` 和 cookie 上下文，说前端 `SubscriptionClient` 用的 `subscriptions-transport-ws` 协议；`server.ts` 把浏览器这条 socket 桥到它上面。
 - **数据库随包**。上游支持 PostgreSQL，这里把 PostgreSQL 19 的可执行文件和库一起打进包里，首次启动 `initdb` 建集群、建库、执行 `schema.sql`，之后每次启动只做健康检查。数据目录在 `ACDE_APP_DATA`，应用升级不会丢。
 - **登录自己实现**。上游的登录只有魔法链接和 Google / GitHub / Microsoft OAuth，在离线机器上用不了，所以加了一个本地账号：`POST /v1/auth/local`，密码用 argon2 存 `User.localPassword`，登录后仍然走上游原来的 cookie 会话。
 
@@ -69,10 +74,18 @@ server.ts ── 静态文件 + SPA 回退
 | 功能 | 状态 | 说明 |
 | --- | --- | --- |
 | ① 本地登录，第二个窗口也已登录 | 可用 | 首个账号首次登录时创建；会话靠 http-only cookie，所有窗口共享 |
-| ② 一个窗口建集合并保存请求，另一窗口不刷新即见 | 可用 | 走 GraphQL 订阅（`userCollectionCreated` 等），已实测两个窗口互见 |
+| ② 一个窗口建集合并保存请求，另一窗口不刷新即见 | 可用 | 走 GraphQL 订阅（`userCollectionCreated` 等）经上面的 Bun 原生 WebSocket 服务下发；两个窗口实测 50–133 ms 内出现，第二个窗口没有刷新（页面里预先打的标记仍在） |
 | ③ 团队工作区与个人工作区隔离、可切回 | 可用 | 团队工作区集合在团队里，切回个人工作区看不到；沿用上游原有能力，本版本未改动这部分逻辑 |
-| ④ 建 mock server、存 example，请求 mock 地址返回该 example 并进日志 | 可用 | mock 走 `/mock/<subdomain>/...`，example 用「Save as example」保存；**本版本新建的 mock server 默认公开**（不需要 `x-api-key`），这样直接把地址贴进地址栏或 curl 就能取到 example |
-| ⑤ 发过的请求进历史，登出再登入后历史与环境变量还在 | 可用 | 历史、环境变量经 GraphQL 写进本机 PostgreSQL，重新登录会从数据库读回；已验证数据确实落库、另一个会话能读回 |
+| ④ 建 mock server、存 example，请求 mock 地址返回该 example 并进日志 | 可用 | mock 走 `/mock/<subdomain>/...`，example 用「Save as example」保存；**本版本新建的 mock server 默认公开**（不需要 `x-api-key`），直接把地址贴进地址栏或 curl 就能取到 example；命中后日志写入 `MockServerLog`。顺带修了上游一个参数校验 bug：`mockServerLogs` 查询会因为多出来的 `mockServerID` 参数被 `forbidNonWhitelisted` 拒绝，日志面板在页面上打不开 |
+| ⑤ 发过的请求进历史，登出再登入后历史与环境变量还在 | 可用 | 历史、环境变量经 GraphQL 写进本机 PostgreSQL；实测「发请求 → 清掉会话重新登录」后，历史面板里那条 `GET https://echo.hoppscotch.io` 还在，环境变量也还在下拉里 |
+
+## 我是怎么验的
+
+- **环境**：Ubuntu 24.04、Bun 1.3.3、acdev 1.2.3。直接 `bun server.ts` 起整套（PostgreSQL 现场 `initdb`、建库、灌 `schema.sql`），`acde.local` 指到 `127.0.0.1`。
+- **界面**：无头 Chromium（Playwright）跑真实页面。两个窗口同一个浏览器 context 共享 cookie；建集合、建请求、切团队工作区、发请求、登出再登入，逐项核对页面文字和数据库里的行。
+- **mock**：curl 直接打 `/mock/<subdomain>/<path>`，再查 `mockServerLogs` 看日志有没有落库。
+- **每轮改动之后都重跑一遍**：根路径 200、登录 200、五条功能。
+- **没验到的部分**：这台机器上没有 Dopame 运行时（`acdev dev --desktop dopame` 装不了），所以窗口那一层是用 Chromium 直接打 `acde.local` 代替的；`acdev check` / `acdev build` 在 Linux 上通过，`.acde` 包的首次安装流程按 `acdev` 的契约走，但没有在真正的 Dopame 干净机上点过。
 
 ## 已知限制（说实话）
 
@@ -83,7 +96,7 @@ server.ts ── 静态文件 + SPA 回退
 3. **没有浏览器扩展和桌面 agent**。上游靠它们发不受 CORS 限制的请求；这里用应用自带的 `/proxy` 代替，并且**已设为默认拦截器**。这意味着请求实际由本机发出，页面里的「浏览器」拦截器仍在但只适用于同源请求。
 4. **不是多用户服务器**。这是单机应用：数据库、密钥都在这台机器上，`DATA_ENCRYPTION_KEY` 首次启动时随机生成。把数据目录拷到别的机器仍能读，但没有账号体系之外的隔离。
 5. **首次启动慢**。第一次要 `initdb`（约 3–10 秒）再跑 23 个迁移，界面出来大约 15–30 秒；之后启动约 3–5 秒。
-6. **包比较大（约 174 MB）**。其中 PostgreSQL 的库文件占大头（Linux 版 `libicudata` 有三份同名副本，因为包里存的是实体文件而不是符号链接）。构建会给一条 100 MB 的体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。
+6. **包比较大**。`vendor/` 合计约 183 MB（PostgreSQL 123 MB、前端 37 MB、后端单文件加 sidecar 23 MB），`acdev build` 会给一条体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。Linux 版 PostgreSQL 的 `libicudata` 有三份同名副本（包里存的是实体文件而不是符号链接），想省这几十兆需要重新组织 `vendor/pg`，暂时没做。
 7. **没有自动更新、没有代码签名**。上游的版本检查、遥测一律关闭。
 8. **管理后台可用但用途有限**：本版本只有一个账号，用户管理页面看到的就是你自己。
 9. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
@@ -104,9 +117,9 @@ acde.config.jsonc      应用清单（entry、backend.files、heapMb…）
 server.ts              启动器：起数据库、起后端、发页面、转接口、桥接订阅
 icon.png               应用图标
 vendor/web/            前端产物（上游 selfhost-web 的 dist）
-vendor/app/            后端单文件 + 邮件模板 + argon2 预编译
+vendor/app/            后端单文件 + 邮件模板 + node_modules sidecar（argon2、@css-inline）
 vendor/db/schema.sql   建库脚本
-vendor/pg/             PostgreSQL 19（按平台）
+vendor/pg/             PostgreSQL 19（只提交 linux-x64）
 tools/                 打包脚本
 upstream/              上游源码（2026.11.1，已打补丁，不含 .git）
 patches/               改动清单与说明

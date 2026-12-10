@@ -274,6 +274,18 @@ export class FetchTeamMockServersArgs extends OffsetPaginationArgs {
   teamID: string;
 }
 
+@ArgsType()
+@InputType()
+export class FetchMockServerLogsArgs extends OffsetPaginationArgs {
+  @Field(() => ID, {
+    name: 'mockServerID',
+    description: 'ID of the mock server',
+  })
+  @IsString()
+  @IsNotEmpty()
+  mockServerID: string;
+}
+
 @ObjectType()
 export class MockServerLog {
   @Field(() => ID, {

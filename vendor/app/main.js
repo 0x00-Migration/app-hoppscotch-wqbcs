@@ -353610,7 +353610,7 @@ var require_mock_server_model = __commonJS((exports) => {
       return Reflect.metadata(k, v);
   };
   Object.defineProperty(exports, "__esModule", { value: true });
-  exports.MockServerLog = exports.FetchTeamMockServersArgs = exports.MockServerMutationArgs = exports.MockServerResponse = exports.UpdateMockServerInput = exports.CreateMockServerInput = exports.MockServerCollection = exports.MockServer = undefined;
+  exports.MockServerLog = exports.FetchMockServerLogsArgs = exports.FetchTeamMockServersArgs = exports.MockServerMutationArgs = exports.MockServerResponse = exports.UpdateMockServerInput = exports.CreateMockServerInput = exports.MockServerCollection = exports.MockServer = undefined;
   var graphql_1 = require_dist10();
   var class_validator_1 = require_cjs();
   var input_types_args_1 = require_input_types_args();
@@ -353940,6 +353940,23 @@ var require_mock_server_model = __commonJS((exports) => {
   exports.FetchTeamMockServersArgs = FetchTeamMockServersArgs = __decorate([
     (0, graphql_1.ArgsType)()
   ], FetchTeamMockServersArgs);
+  var FetchMockServerLogsArgs = class FetchMockServerLogsArgs2 extends input_types_args_1.OffsetPaginationArgs {
+    mockServerID;
+  };
+  exports.FetchMockServerLogsArgs = FetchMockServerLogsArgs;
+  __decorate([
+    (0, graphql_1.Field)(() => graphql_1.ID, {
+      name: "mockServerID",
+      description: "ID of the mock server"
+    }),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+  ], FetchMockServerLogsArgs.prototype, "mockServerID", undefined);
+  exports.FetchMockServerLogsArgs = FetchMockServerLogsArgs = __decorate([
+    (0, graphql_1.ArgsType)(),
+    (0, graphql_1.InputType)()
+  ], FetchMockServerLogsArgs);
   var MockServerLog = class MockServerLog2 {
     id;
     mockServerID;
@@ -354171,8 +354188,8 @@ var require_mock_server_resolver = __commonJS((exports) => {
         (0, utils_1.throwErr)(result.left);
       return result.right;
     }
-    async mockServerLogs(user, mockServerID, args) {
-      const result = await this.mockServerService.getMockServerLogs(mockServerID, user.uid, args);
+    async mockServerLogs(user, args) {
+      const result = await this.mockServerService.getMockServerLogs(args.mockServerID, user.uid, { skip: args.skip, take: args.take });
       if (E.isLeft(result))
         (0, utils_1.throwErr)(result.left);
       return result.right;
@@ -354269,14 +354286,9 @@ var require_mock_server_resolver = __commonJS((exports) => {
     }),
     (0, common_1.UseGuards)(gql_auth_guard_1.GqlAuthGuard),
     __param(0, (0, gql_user_decorator_1.GqlUser)()),
-    __param(1, (0, graphql_1.Args)({
-      name: "mockServerID",
-      type: () => graphql_1.ID,
-      description: "ID of the mock server"
-    })),
-    __param(2, (0, graphql_1.Args)()),
+    __param(1, (0, graphql_1.Args)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String, input_types_args_1.OffsetPaginationArgs]),
+    __metadata("design:paramtypes", [Object, mock_server_model_1.FetchMockServerLogsArgs]),
     __metadata("design:returntype", Promise)
   ], MockServerResolver.prototype, "mockServerLogs", null);
   __decorate([
