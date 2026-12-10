@@ -176,6 +176,8 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
+12. **上游的分享短链和独立管理后台都没有打包**：这个 release 的自托管产物里，短链只剩下 `share_request` 这类翻译文案，没有对应实现，界面里也找不到 Share 入口（`document.querySelectorAll('button')` 里没有任何一个叫 Share），离线更没有 `h.hoppscotch.io` 可用；`/admin` 是另一个 SPA（`packages/hoppscotch-sh-admin`），没进这份包，而服务端对未知路径回应用外壳，所以访问 `/admin` 看到的是同一个应用而不是管理后台。这两项都不在五条验收里，也不是被我们删掉的。
+
 ## 目录
 
 ```
