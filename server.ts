@@ -555,6 +555,200 @@ async function hasSigningSecret(dbPort: number) {
   }
 }
 
+/**
+ * Loopback port the bundled PostgreSQL ended up on, kept for the status page
+ * and the backup export: both ask the database questions later, outside boot.
+ */
+let databasePort = 0
+
+/** Bytes under `path`. Good enough for "how big is the data directory". */
+function directorySize(path: string): number {
+  let total = 0
+  const stack = [path]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined) break
+    let entries: ReturnType<typeof readdirSync>
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      entries = readdirSync(current, { withFileTypes: true }) as any
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.isFile()) {
+        try {
+          total += statSync(full).size
+        } catch {
+          // A file that vanished mid-walk only means the size is approximate.
+        }
+      }
+    }
+  }
+  return total
+}
+
+type HealthCheck = { name: string; ok: boolean; detail: string }
+
+/**
+ * What someone asks when the app misbehaves: is the database up, is the
+ * backend up, is the data still there. Every answer here is measured at call
+ * time, nothing is cached from boot, so a stale answer is impossible.
+ */
+async function healthReport() {
+  const checks: HealthCheck[] = []
+  const uptimeSeconds = Math.round(process.uptime())
+
+  checks.push({
+    name: "app",
+    ok: true,
+    detail: `pid ${process.pid}, up ${uptimeSeconds}s, ${Math.round(process.memoryUsage().rss / 1048576)} MB resident`,
+  })
+
+  const counts: Record<string, number> = {}
+
+  if (databasePort === 0) {
+    checks.push({ name: "database", ok: false, detail: "not started yet" })
+  } else {
+    const started = Date.now()
+    try {
+      const client = await connectAs("hoppscotch", databasePort)
+      try {
+        const version = await client.query("select current_setting('server_version') as version")
+        checks.push({
+          name: "database",
+          ok: true,
+          detail: `PostgreSQL ${version.rows[0].version} on port ${databasePort}, answered in ${Date.now() - started} ms`,
+        })
+
+        const tally = await client.query(
+          `select
+             (select count(*) from "User") as users,
+             (select count(*) from "UserCollection") as personal_collections,
+             (select count(*) from "UserRequest") as personal_requests,
+             (select count(*) from "Team") as teams,
+             (select count(*) from "MockServer") as mock_servers,
+             (select count(*) from "UserHistory") as history_entries`,
+        )
+        for (const [key, value] of Object.entries(tally.rows[0] ?? {})) {
+          counts[key] = Number(value)
+        }
+      } finally {
+        await client.end()
+      }
+    } catch (error) {
+      checks.push({ name: "database", ok: false, detail: String(error) })
+    }
+  }
+
+  if (nestPort === 0) {
+    checks.push({ name: "backend", ok: false, detail: "not started yet" })
+  } else {
+    const alive = await portTaken(nestPort)
+    checks.push({
+      name: "backend",
+      ok: alive,
+      detail: alive ? `NestJS accepting on 127.0.0.1:${nestPort}` : `nothing accepting on 127.0.0.1:${nestPort}`,
+    })
+  }
+
+  let dataDir = "unavailable"
+  try {
+    dataDir = `${Math.round(directorySize(DATA_DIR) / 1048576)} MB in ${DATA_DIR}`
+  } catch {
+    // An unreadable data directory is already reported by the database check.
+  }
+
+  return {
+    ok: checks.every((check) => check.ok),
+    checkedAt: new Date().toISOString(),
+    uptimeSeconds,
+    counts,
+    dataDir,
+    checks,
+  }
+}
+
+const HEALTH_PAGE = (report: Awaited<ReturnType<typeof healthReport>>) => `<!doctype html>
+<meta charset="utf-8">
+<title>Hoppscotch - self check</title>
+<style>
+  body { font: 15px/1.6 system-ui, sans-serif; margin: 3rem auto; max-width: 46rem; padding: 0 1.5rem; color: #1c1c1c; }
+  h1 { font-size: 1.3rem; margin-bottom: .25rem; }
+  p.meta { color: #666; margin-top: 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td { border-bottom: 1px solid #e6e6e6; padding: .55rem .5rem; vertical-align: top; }
+  td:first-child { width: 7rem; font-weight: 600; }
+  .ok { color: #147d3f; }
+  .bad { color: #b42318; }
+  code { background: #f4f4f5; padding: .1rem .3rem; border-radius: 3px; }
+</style>
+<h1>Self check</h1>
+<p class="meta">${report.ok ? "Everything answered." : "Something is not answering."} Checked ${report.checkedAt}.</p>
+<table>
+${report.checks
+  .map(
+    (check) =>
+      `<tr><td class="${check.ok ? "ok" : "bad"}">${check.name}</td><td>${check.ok ? "ok" : "failed"} - ${check.detail
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")}</td></tr>`,
+  )
+  .join("\n")}
+<tr><td>data</td><td>${Object.entries(report.counts)
+  .map(([key, value]) => `${value} ${key.replace(/_/g, " ")}`)
+  .join(", ")}</td></tr>
+<tr><td>storage</td><td>${report.dataDir}</td></tr>
+</table>
+<p class="meta">Machine-readable: <code>?format=json</code>. Full data export: <a href="/__backup">/__backup</a>.</p>
+`
+
+/** Every table a person would be upset to lose, keyed by a readable name. */
+const BACKUP_TABLES: Record<string, string> = {
+  users: `select uid, email, "displayName", "createdOn" from "User" order by "createdOn"`,
+  personalCollections: `select id, "parentID", "userUid", title, "orderIndex", type, "createdOn", "updatedOn" from "UserCollection" order by "orderIndex"`,
+  personalRequests: `select id, "collectionID", "userUid", title, request, type, "orderIndex", "createdOn", "updatedOn" from "UserRequest" order by "orderIndex"`,
+  personalEnvironments: `select id, "userUid", name, variables, "isGlobal" from "UserEnvironment"`,
+  history: `select id, "userUid", "reqType", request, "responseMetadata", "isStarred", "executedOn" from "UserHistory" order by "executedOn"`,
+  teams: `select id, name from "Team"`,
+  teamMembers: `select id, role, "userUid", "teamID" from "TeamMember"`,
+  teamCollections: `select id, "parentID", "teamID", title, "orderIndex", "createdOn", "updatedOn" from "TeamCollection" order by "orderIndex"`,
+  teamRequests: `select id, "collectionID", "teamID", title, request, "orderIndex", "createdOn", "updatedOn" from "TeamRequest" order by "orderIndex"`,
+  teamEnvironments: `select id, "teamID", name, variables from "TeamEnvironment"`,
+  mockServers: `select id, name, subdomain, "creatorUid", "collectionID", "workspaceType", "workspaceID", "delayInMs", "isPublic", "isActive", "hitCount", "createdOn" from "MockServer" where "deletedAt" is null`,
+  mockServerLogs: `select id, "mockServerID", "requestMethod", "requestPath", "responseStatus", "responseTime", "executedAt" from "MockServerLog" order by "executedAt"`,
+}
+
+/**
+ * Everything the account owns, as one JSON file. Signing in again on a fresh
+ * machine is not the same thing as having a copy, and a migration is exactly
+ * the moment someone wants the copy. Credentials and instance secrets are
+ * deliberately absent: this file is meant to be moved around.
+ */
+async function backupDump() {
+  if (databasePort === 0) throw new Error("the database is not running")
+  const client = await connectAs("hoppscotch", databasePort)
+  try {
+    const tables: Record<string, unknown[]> = {}
+    for (const [name, sql] of Object.entries(BACKUP_TABLES)) {
+      const result = await client.query(
+        `select coalesce(json_agg(row_to_json(rows)), '[]'::json) as data from (${sql}) rows`,
+      )
+      tables[name] = result.rows[0]?.data ?? []
+    }
+    return {
+      app: "hoppscotch",
+      exportedAt: new Date().toISOString(),
+      note: "Collections, requests, environments, history, teams and mock servers. No passwords, no tokens, no instance secrets.",
+      counts: Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.length])),
+      tables,
+    }
+  } finally {
+    await client.end()
+  }
+}
+
 let booted = false
 let bootError: string | null = null
 
@@ -564,6 +758,7 @@ async function boot() {
   const dbPort = await startDatabase()
   await prepareDatabase(dbPort)
 
+  databasePort = dbPort
   nestPort = await freePort()
   await startBackend(nestPort, dbPort)
   booted = true
@@ -926,6 +1121,51 @@ const server = Bun.serve<BridgeData, {}>({
         status: booted ? 200 : bootError ? 500 : 503,
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       })
+    }
+
+    // The self check and the data export need the database, so they boot the
+    // same way the API does; they exist because "is my data still there" is
+    // the first question after a migration.
+    if (url.pathname === "/__health") {
+      try {
+        await bootOnce()
+      } catch (error) {
+        return new Response(`not ready: ${String(error)}\n`, {
+          status: 503,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        })
+      }
+      const report = await healthReport()
+      if (url.searchParams.get("format") === "json") {
+        return new Response(JSON.stringify(report, null, 2), {
+          status: report.ok ? 200 : 500,
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+        })
+      }
+      return new Response(HEALTH_PAGE(report), {
+        status: report.ok ? 200 : 500,
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+      })
+    }
+
+    if (url.pathname === "/__backup") {
+      try {
+        await bootOnce()
+        const body = JSON.stringify(await backupDump(), null, 2)
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")
+        return new Response(body, {
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "content-disposition": `attachment; filename="hoppscotch-backup-${stamp}.json"`,
+            "cache-control": "no-store",
+          },
+        })
+      } catch (error) {
+        return new Response(`could not export: ${String(error)}\n`, {
+          status: 503,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        })
+      }
     }
 
     // Pages are answered right away: before the backend is up that is the

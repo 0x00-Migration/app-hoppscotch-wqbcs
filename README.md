@@ -57,10 +57,15 @@
 主证据是 `acdev test` 的 e2e（`e2e/acceptance.e2e.ts`），跑在真正的 acdev 运行时里，每个用例一个全新 HOME、全新数据库、真正冷启动：
 
 ```bash
+# 起跑前先停掉本目录的 acdev dev，并清掉它留下的 dev 缓存：
+# 两者共用同一个运行时缓存目录，同时存在时复制出来的 web/assets 会缺文件
+# （表现为页面一片 404、登录框不出来），看起来像应用坏了。
+acdev stop --session <pid>
+rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误；以及 manager AI 通过声明的 actions 走完整条清单（见 Manager AI）。7 个用例，最近一次 7/7（约 375 秒，含 7 次冷启动）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把建集合、配 mock、从窗口发请求各做两遍，两轮的数据都在，页面零 console 错误。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；以及 manager AI 通过声明的 actions 走完整条清单（见 Manager AI）。7 个用例，最近一次 7/7（373.71 秒，57 个断言，含 7 次冷启动）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把建集合、配 mock、从窗口发请求各做两遍，两轮的数据都在，页面零 console 错误。
 
 补充实测（脚本 `tools/verify/acceptance.mjs`，用 Chromium 直接打 `acde.local`，14 项全 PASS）：空库首次登录成功；第二窗口已登录；集合 **334 ms** 出现在第二个窗口且未刷新；个人/团队互不串；mock 返回 example 且日志落库；登出再登入后环境变量与历史都在。`tools/verify/package.mjs` 在装包前体检产物（包内 module script、壳里每个 script 是否存在、后端入口/schema/PostgreSQL 是否齐、有没有残留构建机绝对路径），改坏一处就 FAIL。
 
@@ -68,12 +73,15 @@ acdev test e2e/acceptance.e2e.ts
 
 ## New features
 
-上游没有、这个版本加的东西，以及怎么验：
+上游没有、这个版本加的东西。每条写清楚它是干什么的，以及怎么一步步验：
 
-1. **本地账号登录**（`POST /v1/auth/local`，见 Changes）：离线机器上唯一能用的登录方式。验：全新数据目录打开应用 → Login → Continue with local account → 输入新邮箱 + 8 位密码 → 进入主界面，右上角显示该邮箱；登出后用同一账号再登入，集合与历史都在。
-2. **本机请求代理 `/proxy` 并设为默认拦截器**：替代上游的浏览器扩展/桌面 agent，页面里的请求由本机后端代发，同时能识别本机地址直连内嵌后端。验：地址栏贴 `https://echo.hoppscotch.io` → Send 返回 200；贴本机 `http://acde.local/mock/<subdomain>/...` → Send 返回保存的 example（不经过运行时网关，不出现 502）。
-3. **mock server 默认公开**：新建即不需要 `x-api-key`。验：新建 mock server 后直接 `curl` 它的地址，返回 example。
-4. **包内页面脚本 `__acde-a11y.js`**：给图标按钮补可读名字（见 Manager AI）。验：`acdev inspect hoppscotch#1` 里原来一片 `button "button"`，现在首页 176 个可交互元素只剩 1 个未命名（一个纯装饰的 svg，已标 `aria-hidden`）。
+1. **自检页 `GET /__health`**：迁到新机器以后第一个问题总是「库还在吗、后端还在吗、数据还在吗」。这个页面当场量给你看，不读启动时缓存下来的结论：进程与内存、PostgreSQL 版本与这次查询的往返毫秒、后端端口是否有人接受连接、数据目录占多大、账号/集合/请求/团队/mock server/历史的条数。任一项不通过，页面显示红色 `failed` 并返回 500，脚本可以直接拿退出码判断。
+   - 验：地址栏打开 `http://acde.local/__health`，三行都是绿色 `ok`，下面列出条数；`http://acde.local/__health?format=json` 给同样的内容，机器可读。
+   - 故意弄坏一项再打开：在数据目录里 `kill` 掉 postgres 进程，刷新页面，第二行变 `failed` 并说明原因（几秒后启动器会把它拉回来，刷新又变绿）。
+2. **账号数据导出 `GET /__backup`**：把账号拥有的一切打成一个 JSON 文件下载：个人集合与请求、环境变量、请求历史、团队与成员、团队集合与请求、mock server 与它的调用日志。迁机器前先存一份，不用对着界面截图。导出内容刻意不含密码哈希、刷新令牌、实例密钥——这个文件是拿来搬的，不是拿来泄的。
+   - 验：地址栏打开 `http://acde.local/__backup`，浏览器直接下载 `hoppscotch-backup-<时间>.json`；打开文件，`counts` 里的数字和界面上看到的一致，`tables.users` 里只有 `uid / email / displayName / createdOn` 四个字段。
+3. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
+4. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 158 个可交互元素未命名 0 个；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
 5. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 ## Manager AI

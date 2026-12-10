@@ -426,6 +426,41 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
     await sleep(2500)
   }
 
+  // The self check answers with what it measured, not with what boot remembered,
+  // and the export walks every table the account owns.
+  const health = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/__health?format=json')
+    return { status: res.status, body: await res.json() }
+  })()`)
+  expect(health.status).toBe(200)
+  expect(health.body.ok).toBe(true)
+  expect(health.body.checks.map((check: any) => `${check.name}:${check.ok}`)).toEqual([
+    'app:true',
+    'database:true',
+    'backend:true',
+  ])
+  expect(health.body.counts.users).toBeGreaterThan(0)
+  expect(health.body.counts.history_entries).toBeGreaterThan(0)
+
+  const backup = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/__backup')
+    const body = await res.json()
+    return {
+      status: res.status,
+      attachment: res.headers.get('content-disposition'),
+      counts: body.counts,
+      userFields: body.counts.users > 0 ? Object.keys(body.tables.users[0]) : [],
+      leaked: /passwordHash|refreshToken|currentRESTSession|JWT_SECRET/.test(JSON.stringify(body.tables)),
+    }
+  })()`)
+  expect(backup.status).toBe(200)
+  expect(backup.attachment).toContain('attachment; filename="hoppscotch-backup-')
+  expect(backup.counts.personalCollections).toBeGreaterThanOrEqual(3)
+  expect(backup.counts.history).toBeGreaterThan(0)
+  // The export is meant to be moved around: no credentials in it.
+  expect(backup.leaked).toBe(false)
+  expect(backup.userFields).toEqual(['uid', 'email', 'displayName', 'createdOn'])
+
   await sleep(2000)
   const errors = await acde.console({ web: 'hoppscotch#1', level: 'error' })
   const noise = errors.entries
