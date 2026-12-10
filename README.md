@@ -24,8 +24,11 @@
 acdev dev            # 在本机 acdev 运行时里跑起来
 acdev test           # 在真实运行时里跑 e2e（见「我是怎么验的」）
 acdev build          # 产出 .acde 安装包
+node tools/verify/package.mjs   # 体检安装包（见下）
 acdev check          # 校验 acde.config.jsonc
 ```
+
+`tools/verify/package.mjs` 在装到干净机器之前先看一遍产物，检查的都是**曾经真的在运行时里炸过**的东西：页面的 module script 是不是包内的文件、壳里写的每个 script 是否都在包里、后端入口和数据库 schema 与 PostgreSQL 二进制是否齐、包里有没有留下构建机的绝对路径。它故意不做「看起来对」的判断——改坏一处就会 `FAIL` 并以非零退出。
 
 要完整重建（只在改了上游代码或依赖时）：
 
