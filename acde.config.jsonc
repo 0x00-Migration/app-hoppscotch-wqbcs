@@ -27,6 +27,110 @@
   "services": [],
   "requests": [],
   "schemes": [],
+  // The manager AI can ask for these by name (see src/actions.js). They are the
+  // app's own operations through its own HTTP API, so nothing here does more
+  // than a person clicking could.
+  "actions": [
+    {
+      "name": "sign_in",
+      "description": "Sign in to this Hoppscotch with a local account. The first sign-in for an email creates the account. Returns the user id and email.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string", "description": "The account email" },
+          "password": { "type": "string", "description": "At least 8 characters" }
+        },
+        "required": ["email", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "uid": { "type": "string" }, "email": { "type": "string" } }
+      },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "list_workspace",
+      "description": "List what the signed-in account owns: personal collections, recent request count, environments and team workspaces. Use it to check that data survived a restart.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string" },
+          "collections": { "type": "array", "items": { "type": "object" } },
+          "recentRequests": { "type": "number" },
+          "environments": { "type": "array", "items": { "type": "object" } },
+          "teams": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "annotations": { "readOnly": true, "toolRisk": "readOnly" }
+    },
+    {
+      "name": "create_collection",
+      "description": "Create a collection in the personal workspace, or inside a team workspace when teamId is given. Returns its id and title.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "The collection name" },
+          "teamId": { "type": "string", "description": "Optional team workspace id" }
+        },
+        "required": ["title"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "workspace": { "type": "string" } }
+      },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "create_team_workspace",
+      "description": "Create a team workspace, optionally with one collection inside it. Returns the team id and name, and the collection when asked for.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "The team name" },
+          "collectionTitle": { "type": "string", "description": "Optional collection to create in the team" }
+        },
+        "required": ["name"]
+      },
+      "outputSchema": { "type": "object", "properties": { "team": { "type": "object" }, "collection": { "type": ["object", "null"] } } },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "save_request",
+      "description": "Save a request into a collection. Give method and url; add exampleBody to store a saved example response that a mock server can answer with.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "collectionId": { "type": "string", "description": "The collection id from create_collection" },
+          "title": { "type": "string", "description": "The request name" },
+          "method": { "type": "string", "description": "GET, POST, … (default GET)" },
+          "url": { "type": "string", "description": "The request URL" },
+          "exampleBody": { "type": "string", "description": "Optional saved example response body" },
+          "exampleCode": { "type": "number", "description": "Status code of the example (default 200)" }
+        },
+        "required": ["collectionId", "title", "url"]
+      },
+      "outputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" } } },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "create_mock_server",
+      "description": "Create a public mock server for a collection and return its URL. Requests to that URL are answered with the examples saved in the collection and recorded in the mock log.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "collectionId": { "type": "string", "description": "The collection id" },
+          "name": { "type": "string", "description": "Letters, numbers, spaces, dots, brackets, underscores and hyphens" }
+        },
+        "required": ["collectionId", "name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "serverUrlPathBased": { "type": "string" } }
+      },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    }
+  ],
   "backend": {
     "entry": "server.ts",
     "port": 3000,

@@ -445,3 +445,60 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
       .join('\n'),
   ).toBe('')
 }, 600000)
+
+// The manager AI does not click: it calls what the app declares. This walks the
+// same core features through the declared actions only, so the "manager AI can
+// call it" bonus has a test behind it rather than a claim in the README.
+test('the manager AI drives the app through declared actions', async ({ acde, app }) => {
+  const win = app!
+  await waitForApp(win)
+
+  const email = `manager-${Date.now()}@acme.dev`
+  const signIn = await acde.action('hoppscotch', 'sign_in', { email, password: PASSWORD })
+  expect(signIn.ok, JSON.stringify(signIn)).toBe(true)
+  expect((signIn as any).output.email).toBe(email)
+
+  const collection = await acde.action('hoppscotch', 'create_collection', {
+    title: 'Manager collection',
+  })
+  expect(collection.ok, JSON.stringify(collection)).toBe(true)
+  const collectionId = (collection as any).output.id as string
+
+  const exampleBody = JSON.stringify({ from: 'manager', worked: true })
+  const saved = await acde.action('hoppscotch', 'save_request', {
+    collectionId,
+    title: 'manager example',
+    method: 'GET',
+    url: 'https://echo.hoppscotch.io',
+    exampleBody,
+  })
+  expect(saved.ok, JSON.stringify(saved)).toBe(true)
+
+  const mock = await acde.action('hoppscotch', 'create_mock_server', {
+    collectionId,
+    name: 'manager mock',
+  })
+  expect(mock.ok, JSON.stringify(mock)).toBe(true)
+  const mockUrl = (mock as any).output.serverUrlPathBased as string
+
+  const answer = await win.evaluate<{ status: number; body: string }>(`(async () => {
+    const res = await fetch(${JSON.stringify(mockUrl)}, { credentials: 'include' })
+    return { status: res.status, body: await res.text() }
+  })()`)
+  expect(answer.status).toBe(200)
+  expect(answer.body).toContain('manager')
+
+  const team = await acde.action('hoppscotch', 'create_team_workspace', {
+    name: `Manager team ${Date.now()}`,
+    collectionTitle: 'Manager team collection',
+  })
+  expect(team.ok, JSON.stringify(team)).toBe(true)
+
+  // Read back through the app's own view of the account: the collection the
+  // manager created is there, next to the one it made in a team.
+  const listing = await acde.action('hoppscotch', 'list_workspace', {})
+  expect(listing.ok, JSON.stringify(listing)).toBe(true)
+  const output = (listing as any).output
+  expect(JSON.stringify(output.collections)).toContain('Manager collection')
+  expect(JSON.stringify(output.teams)).toContain('Manager team')
+}, 600000)
