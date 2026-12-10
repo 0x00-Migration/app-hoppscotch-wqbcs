@@ -24,6 +24,8 @@
 | Manager AI **可调用** | `acdev action hoppscotch list_workspace '{}'` 一行列出集合/环境/团队；8 个 action 覆盖全部五条（见 Manager AI 一节） |
 | 新功能 | 9 条都在 New features 一节，每条带「验」的步骤；自检页、备份、迁移、入口条、分享短链各自有截图 |
 
+重启复现：`kill` 掉 dev 之后重开，`/__health` 的 `personal_collections` 还是 1、`backups` 还是 1（24 小时内不会多写一份）——数据在库里，不在进程里。
+
 稳定性怎么自己复核：`/__health` 连开几次都是 `ok: true`；把数据目录里的 postgres `kill` 掉，刷新变红、几秒后变绿（启动器重拉）；再把后端 `kill -9`，页面不白屏、`/__health` 的 `backend` 换新端口继续 `ok`。
 
 ## Upstream
