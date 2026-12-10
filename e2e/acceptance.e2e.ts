@@ -501,13 +501,27 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
       href: a.getAttribute("href"),
       name: a.getAttribute("aria-label") || "",
     }))
-    const fold = node.querySelector("button")
+    const save = node.querySelector("button.acde-save")
+    const saveName = save?.getAttribute("aria-label") || ""
+    const before = (await (await fetch("/__health?format=json")).json()).backups.kept
+    save.click()
+    let saved = ""
+    for (let i = 0; i < 60 && !/^Saved |^Failed/.test(saved); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      saved = (save.textContent || "").trim()
+    }
+    const after = (await (await fetch("/__health?format=json")).json()).backups.kept
+    const fold = node.querySelector("button.acde-fold")
     fold.click()
     const collapsed = node.dataset.collapsed === "1" && getComputedStyle(node.querySelector("a")).display === "none"
     fold.click()
     const reopened = node.dataset.collapsed === "0" && getComputedStyle(node.querySelector("a")).display !== "none"
     return {
       present: true,
+      saveName,
+      saved,
+      keptBefore: before,
+      keptAfter: after,
       role: node.getAttribute("role"),
       region: node.getAttribute("aria-label"),
       links,
@@ -528,6 +542,11 @@ test('a working session leaves no page errors behind', async ({ acde, app }) => 
   ])
   // Every entry is named for a reader that never sees the bar, not just "link".
   expect(bar.links.every((link: any) => link.name.length > link.label.length)).toBe(true)
+  // The save button writes a copy without leaving the page, and the count on
+  // the self check moves with it: the bar, the route and the page agree.
+  expect(bar.saveName.startsWith('Save a backup now')).toBe(true)
+  expect(bar.saved).toMatch(/^Saved \d+ KB$/)
+  expect(bar.keptAfter).toBeGreaterThanOrEqual(bar.keptBefore)
   expect(bar.dot).toBe('ok')
   expect(bar.dotName).toBe('The install is healthy')
   expect(bar.collapsed).toBe(true)

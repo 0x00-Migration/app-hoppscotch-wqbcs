@@ -76,7 +76,7 @@ const STYLE = `
 }
 #${BAR_ID} .acde-dot[data-state="ok"] { background: #2ecc71; }
 #${BAR_ID} .acde-dot[data-state="bad"] { background: #e74c3c; }
-#${BAR_ID}[data-collapsed="1"] a { display: none; }
+#${BAR_ID}[data-collapsed="1"] a, #${BAR_ID}[data-collapsed="1"] .acde-save { display: none; }
 #${BAR_ID} button {
   font: inherit;
   color: inherit;
@@ -90,6 +90,7 @@ const STYLE = `
   background: rgba(255, 255, 255, 0.14);
   outline: none;
 }
+#${BAR_ID} button:disabled { cursor: default; opacity: 0.7; }
 `
 
 function build() {
@@ -114,8 +115,41 @@ function build() {
     bar.append(anchor)
   }
 
+  const save = document.createElement("button")
+  save.type = "button"
+  save.className = "acde-save"
+  save.textContent = "Save"
+  save.title = "Write a backup to the app data folder now"
+  save.setAttribute("aria-label", "Save a backup now — writes a copy into the app data folder")
+  save.addEventListener("click", async () => {
+    // The daily copy is automatic; this is for the moment before a move, when
+    // someone wants today's data on disk and has no shell to run it from.
+    const label = save.textContent
+    save.disabled = true
+    try {
+      const response = await fetch("/__backup?full=1&save=1", { method: "POST" })
+      const body = await response.json()
+      const kb = Math.round((body.bytes ?? 0) / 1024)
+      save.textContent = response.ok ? `Saved ${kb} KB` : "Failed"
+      save.title = body.path ? `Written to ${body.path}` : "The backup was not written"
+      save.setAttribute("aria-label", response.ok ? `Saved ${kb} KB to ${body.path}` : "The backup could not be written")
+    } catch {
+      save.textContent = "Failed"
+      save.title = "The launcher did not answer"
+      save.setAttribute("aria-label", "The backup could not be written")
+    }
+    setTimeout(() => {
+      save.textContent = label
+      save.disabled = false
+      save.title = "Write a backup to the app data folder now"
+      save.setAttribute("aria-label", "Save a backup now — writes a copy into the app data folder")
+    }, 4000)
+  })
+  bar.append(save)
+
   const fold = document.createElement("button")
   fold.type = "button"
+  fold.className = "acde-fold"
   fold.textContent = "–"
   fold.title = "Hide these links"
   fold.setAttribute("aria-label", "Hide the install tools")
