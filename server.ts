@@ -18,8 +18,8 @@ import {
   spawnSync,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { createServer } from "node:net"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { connect } from "node:net"
 import { extname, join, normalize, resolve } from "node:path"
 import { randomBytes, createHash } from "node:crypto"
 import { Client } from "pg"
@@ -27,6 +27,10 @@ import { Client } from "pg"
 const APP_DIR = import.meta.dir
 const DATA_DIR = process.env.ACDE_APP_DATA || join(APP_DIR, ".data")
 const WEB_DIR = join(APP_DIR, "vendor", "web")
+// acdev serves the package's static files itself (config "public"), so inside a
+// Dopame package the shell travels on its own, in vendor/html; a checkout that
+// still has vendor/web is served from there.
+const SHELL_DIR = existsSync(join(WEB_DIR, "index.html")) ? WEB_DIR : join(APP_DIR, "vendor", "html")
 const DB_DIR = join(APP_DIR, "vendor", "db")
 const APP_ENTRY = join(APP_DIR, "vendor", "app", "main.js")
 const ORIGIN = "http://acde.local"
@@ -116,23 +120,38 @@ function ensureDir(path: string) {
   if (!existsSync(path)) mkdirSync(path, { recursive: true })
 }
 
-/** Ask the OS for a free loopback port and give it back. */
-function freePort(): Promise<number> {
-  return new Promise((resolvePort, reject) => {
-    const server = createServer()
-    server.unref()
-    server.on("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address()
-      if (address === null || typeof address === "string") {
-        server.close()
-        reject(new Error("could not allocate a port"))
-        return
-      }
-      const port = address.port
-      server.close(() => resolvePort(port))
-    })
+/** Whether something already accepts connections on this loopback port. */
+function portTaken(port: number): Promise<boolean> {
+  return new Promise((resolvePort) => {
+    const socket = connect({ host: "127.0.0.1", port })
+    let settled = false
+    const finish = (taken: boolean) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolvePort(taken)
+    }
+    socket.once("connect", () => finish(true))
+    socket.once("error", () => finish(false))
+    setTimeout(() => finish(false), 500).unref?.()
   })
+}
+
+/**
+ * Pick a loopback port for one of our own child processes.
+ *
+ * Deliberately not `listen(0)`: when the app runs inside acdev, that call is
+ * answered by the runtime's own socket layer, which hands back the *virtual*
+ * port (0) instead of an OS one — PostgreSQL then refuses to start. Probing by
+ * connecting stays inside plain TCP, so it works on a bare machine and in acdev
+ * alike. The first candidate is fixed per role, so restarting the app reuses
+ * the same numbers instead of drifting.
+ */
+async function freePort(first = Number(process.env.HOPP_PORT_BASE ?? 0) || 55432): Promise<number> {
+  for (let port = first; port < first + 200; port++) {
+    if (!(await portTaken(port))) return port
+  }
+  throw new Error(`no free loopback port between ${first} and ${first + 199}`)
 }
 
 /** A 32-byte key for the backend's secret encryption, stable across restarts. */
@@ -233,6 +252,15 @@ async function startDatabase(): Promise<number> {
     ensureDir(dataDir)
     ensureDir(sockDir)
     ownDatabaseDirectory()
+
+    // A half-written cluster from an interrupted first start cannot be used
+    // and cannot be initialised into either (initdb refuses a non-empty
+    // directory), so clear it out and start over.
+    const leftovers = readdirSync(dataDir).filter((entry) => entry !== "." && entry !== "..")
+    if (leftovers.length > 0) {
+      log("removing an unfinished database directory")
+      for (const entry of leftovers) rmSync(join(dataDir, entry), { recursive: true, force: true })
+    }
 
     log("initialising the database cluster (first run, this takes a few seconds)")
     const init = await run(join(binDir, exe("initdb")), [
@@ -425,24 +453,71 @@ async function startBackend(port: number, dbPort: number) {
     })
   }
 
-  launch()
+  // Whether this start already finds signing secrets. The very first start does
+  // not: it generates them, writes them, and stops so the next start reads
+  // them back. A process that began without them keeps an empty secret in
+  // memory and fails every sign-in with "secretOrPrivateKey must have a value",
+  // so the session is only ready once a start that began *with* them is up.
+  const secretBeforeStart = await hasSigningSecret(dbPort)
 
-  const deadline = Date.now() + 180_000
-  while (Date.now() < deadline) {
+  const deadline = Date.now() + 240_000
+
+  const healthy = async () => {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/health`)
-      if (response.ok) {
-        log(`the backend is ready on 127.0.0.1:${port}`)
-        return
-      }
+      return response.ok
     } catch {
-      // not listening yet
+      return false
     }
-    await new Promise((r) => setTimeout(r, 500))
   }
 
-  throw new Error("the backend did not become healthy in time")
+  const waitHealthy = async () => {
+    while (Date.now() < deadline && !(await healthy())) {
+      await new Promise((r) => setTimeout(r, 500))
+    }
+  }
+
+  launch()
+  await waitHealthy()
+
+  if (!secretBeforeStart) {
+    // Wait for the run that writes the configuration to stop on its own, then
+    // for the restart the exit handler starts.
+    while (Date.now() < deadline) {
+      const child = nestChild
+      if (!child || child.exitCode !== null) break
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    await new Promise((r) => setTimeout(r, 1200))
+    await waitHealthy()
+  }
+
+  if (!(await hasSigningSecret(dbPort))) {
+    throw new Error("the backend never wrote its signing secrets to the database")
+  }
+
+  log(`the backend is ready on 127.0.0.1:${port}`)
 }
+
+/** Whether the backend already has the JWT secret it signs sessions with. */
+async function hasSigningSecret(dbPort: number) {
+  try {
+    const client = await connectAs("hoppscotch", dbPort)
+    try {
+      const result = await client.query(
+        `select 1 from "InfraConfig" where "name" = 'JWT_SECRET' and coalesce("value", '') <> ''`,
+      )
+      return (result.rowCount ?? 0) > 0
+    } finally {
+      await client.end()
+    }
+  } catch {
+    return false
+  }
+}
+
+let booted = false
+let bootError: string | null = null
 
 async function boot() {
   ensureDir(DATA_DIR)
@@ -452,10 +527,18 @@ async function boot() {
 
   nestPort = await freePort()
   await startBackend(nestPort, dbPort)
+  booted = true
 }
 
 function bootOnce() {
-  if (!bootPromise) bootPromise = boot()
+  if (!bootPromise) {
+    // A failed boot (a half-written database, a port taken by something else)
+    // is retried by the next request rather than cached for the session.
+    bootPromise = boot().catch((error) => {
+      bootPromise = null
+      throw error
+    })
+  }
   return bootPromise
 }
 
@@ -486,6 +569,92 @@ const BACKEND_PREFIXES = ["/v1", "/graphql", "/mock", "/proxy"]
 
 const APP_BASE = "/app/hoppscotch"
 
+/**
+ * Drawn over the window while the first start prepares PostgreSQL. It is not a
+ * page of its own: the SPA loads underneath it and the overlay lifts once
+ * /__ready says the database and the backend are up. A separate startup page
+ * would have to navigate to the app, and a page navigation is what makes
+ * `acdev dev` restart the backend, which in turn would show the startup page
+ * again: a loop. An overlay stays in one document.
+ */
+const BOOT_OVERLAY = `
+<style id="acde-boot-style">
+  #acde-boot {
+    position: fixed; inset: 0; z-index: 2147483647;
+    display: grid; place-items: center;
+    background: #0b0f14; color: #dfe6ef; font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
+    transition: opacity .25s ease;
+  }
+  #acde-boot.acde-gone { opacity: 0; pointer-events: none; }
+  #acde-boot main { text-align: center; max-width: 32rem; padding: 2rem; }
+  #acde-boot h1 { margin: 0 0 .5rem; font-size: 1.1rem; font-weight: 600; letter-spacing: .02em; }
+  #acde-boot p { margin: 0; color: #8b98a9; white-space: pre-wrap; }
+  #acde-boot .dot {
+    width: 2rem; height: 2rem; margin: 0 auto 1.25rem;
+    border-radius: 50%; border: 3px solid #1f2937; border-top-color: #2ec4b6;
+    animation: acde-spin .9s linear infinite;
+  }
+  @keyframes acde-spin { to { transform: rotate(360deg); } }
+</style>
+<div id="acde-boot" role="status" aria-live="polite">
+  <main>
+    <div class="dot"></div>
+    <h1>Hoppscotch is starting</h1>
+    <p>Preparing its database. The first start takes a few seconds.</p>
+  </main>
+</div>
+<script>
+  (() => {
+    const box = document.getElementById("acde-boot")
+    const started = Date.now()
+    const poll = async () => {
+      try {
+        const r = await fetch("/__ready", { cache: "no-store" })
+        if (r.status === 500) {
+          box.querySelector("h1").textContent = "Hoppscotch could not start"
+          box.querySelector("p").textContent = await r.text()
+          box.querySelector(".dot").style.animation = "none"
+          return
+        }
+        if (r.ok) {
+          box.classList.add("acde-gone")
+          setTimeout(() => box.remove(), 400)
+          return
+        }
+      } catch {}
+      if (Date.now() - started > 20000)
+        box.querySelector("p").textContent = "Still starting: the database is being prepared for the first time."
+      setTimeout(poll, 500)
+    }
+    setTimeout(poll, 200)
+  })()
+</script>
+`
+
+function serveBootOverlay(): Promise<Response> {
+  return serveShellFile().then(
+    (html) =>
+      new Response(
+        html.replace("</body>", `${BOOT_OVERLAY}</body>`),
+        { headers: { "content-type": MIME[".html"], "cache-control": "no-cache" } },
+      ),
+  )
+}
+
+async function serveShellFile(): Promise<string> {
+  return Bun.file(join(SHELL_DIR, "index.html")).text()
+}
+
+function serveShell(): Promise<Response> {
+  if (!booted) return serveBootOverlay()
+
+  return Promise.resolve(
+    new Response(Bun.file(join(SHELL_DIR, "index.html")), {
+      headers: { "content-type": MIME[".html"], "cache-control": "no-cache" },
+    }),
+  )
+}
+
 function serveStatic(url: URL): Promise<Response> {
   let pathname = decodeURIComponent(url.pathname)
 
@@ -501,7 +670,9 @@ function serveStatic(url: URL): Promise<Response> {
     pathname = pathname.slice(APP_BASE.length)
   }
 
-  if (pathname === "/") pathname = "/index.html"
+  // The shell itself: in a Dopame package the runtime serves the assets, and
+  // only this module has the HTML (vendor/html), so answer it here.
+  if (pathname === "/" || pathname === "/index.html") return serveShell()
 
   const target = normalize(join(WEB_DIR, pathname))
 
@@ -526,12 +697,7 @@ function serveStatic(url: URL): Promise<Response> {
   }
 
   // No extension means a SPA route (/collections, /settings, …).
-  if (!extname(pathname)) {
-    const shell = Bun.file(join(WEB_DIR, "index.html"))
-    return new Response(shell, {
-      headers: { "content-type": MIME[".html"], "cache-control": "no-cache" },
-    })
-  }
+  if (!extname(pathname)) return serveShell()
 
   return new Response("not found", { status: 404 })
 }
@@ -686,6 +852,29 @@ const server = Bun.serve<BridgeData, {}>({
       return new Response("websocket upgrade failed", { status: 400 })
     }
 
+    // What the startup page polls: a plain 503 while the database is still
+    // being prepared, so the page knows when to reload.
+    if (url.pathname === "/__ready") {
+      if (!booted && !bootError) {
+        void bootOnce().catch((error) => {
+          bootError = String(error)
+          log("boot failed:", error)
+        })
+      }
+      const body = booted ? "ready" : (bootError ?? "starting")
+      return new Response(body, {
+        status: booted ? 200 : bootError ? 500 : 503,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      })
+    }
+
+    // Pages are answered right away: before the backend is up that is the
+    // startup page, which reloads itself once /__ready says so.
+    const isApi = BACKEND_PREFIXES.some(
+      (prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`),
+    )
+    if (!isApi) return serveStatic(url)
+
     try {
       await bootOnce()
     } catch (error) {
@@ -788,6 +977,15 @@ const server = Bun.serve<BridgeData, {}>({
 })
 
 log(`serving on port ${server.port}`)
+
+// Boot in the background: the window opens on the startup page and reloads
+// into the app as soon as the database and the backend are up.
+// Start the database and the backend right away: the window shows the startup
+// page meanwhile, and the page swaps in the app as soon as /__ready says so.
+void bootOnce().catch((error) => {
+  bootError = String(error)
+  log("boot failed:", error)
+})
 
 function shutdown() {
   shuttingDown = true

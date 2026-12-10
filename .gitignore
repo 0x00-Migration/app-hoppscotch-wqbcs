@@ -29,3 +29,4 @@ node_modules/
 !vendor/app/node_modules/
 !vendor/app/node_modules/**
 server.local.ts
+.stale-vendor-app/

@@ -135,6 +135,12 @@ function main() {
       'build',
       join('dist', 'src', 'main.js'),
       '--target=node',
+      // ESM keeps every module in its own scope: bundling the CommonJS output
+      // as CJS flattens all modules into one scope, and bun then renames the
+      // classes that collide (`class User` becomes `class User2`). Those names
+      // end up in the GraphQL schema, so the API would answer with types called
+      // `User2` and `CreateMockServerInput2`.
+      '--format=esm',
       `--outdir=${outDir}`,
       ...EXTERNALS.map((name) => `--external=${name}`),
     ],

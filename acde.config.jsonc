@@ -19,6 +19,10 @@
   // database plus a Node.js-style server (4 × heapMb, so 2.5 GiB).
   "heapMb": 640,
   "capabilities": { "open": ["hoppscotch"] },
+  // The SPA's own files are static: acdev copies them into the package and the
+  // runtime serves them at the app root, so its module scripts load as local
+  // files (a module fetched over http:// is refused by the runtime).
+  "public": "vendor/web",
   "optional": [],
   "services": [],
   "requests": [],
@@ -28,7 +32,7 @@
     "port": 3000,
     "files": [
       "vendor/app",
-      "vendor/web",
+      "vendor/html",
       "vendor/db",
       "vendor/pg"
     ]

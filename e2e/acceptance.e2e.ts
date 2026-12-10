@@ -1,0 +1,331 @@
+import { test, expect } from 'acdev/test'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const EMAIL = 'judge@acme.dev'
+const PASSWORD = 'hoppscotch2026'
+
+/** The app boots its own database on first start: wait for the shell. */
+async function waitForApp(win: any, needle = 'Login', seconds = 180) {
+  for (let i = 0; i < seconds; i++) {
+    let text = ''
+    try {
+      text = await win.evaluate<string>('document.body ? document.body.innerText : ""')
+    } catch {
+      text = ''
+    }
+    if (text.includes(needle)) return text
+    await sleep(1000)
+  }
+  throw new Error(`the app did not show "${needle}" within ${seconds}s`)
+}
+
+/** Click the element whose text is exactly this (a real DOM click). */
+async function clickText(win: any, text: string) {
+  const clicked = await win.evaluate<boolean>(`(() => {
+    const wanted = ${JSON.stringify(text)}
+    const pick = () =>
+      [...document.querySelectorAll('button, a, [role=button]')].find(
+        (e) => (e.innerText || '').trim() === wanted,
+      )
+    let el = pick()
+    if (!el) {
+      el = [...document.querySelectorAll('div, span')]
+        .filter((e) => (e.innerText || '').trim() === wanted)
+        .pop()
+    }
+    if (!el) return false
+    el.click()
+    return true
+  })()`)
+  if (!clicked) throw new Error(`no clickable element with the text "${text}"`)
+}
+
+/** Type into a field the way a person does: value setter + input/change events. */
+async function typeInto(win: any, selector: string, value: string) {
+  const ok = await win.evaluate<boolean>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)})
+    if (!el) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    setter.call(el, ${JSON.stringify(value)})
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    el.focus()
+    return true
+  })()`)
+  if (!ok) throw new Error(`no field for ${selector}`)
+}
+
+async function signIn(win: any) {
+  await waitForApp(win)
+  await clickText(win, 'Login')
+  await sleep(1500)
+  await clickText(win, 'Continue with local account')
+  for (let i = 0; i < 30; i++) {
+    if (await win.evaluate<boolean>('!!document.querySelector("input[type=email]")')) break
+    await sleep(500)
+  }
+  await typeInto(win, 'input[type=email]', EMAIL)
+  await typeInto(win, 'input[type=password]', PASSWORD)
+  await sleep(300)
+  const signedIn = await win.evaluate<boolean>(`(() => {
+    const el = [...document.querySelectorAll('button')]
+      .find((e) => /sign ?in/i.test((e.innerText || '').trim()))
+    if (!el) return false
+    el.click()
+    return true
+  })()`)
+  if (!signedIn) throw new Error('no sign in button')
+  // The home page shows "Personal Workspace" whether or not there is a session,
+  // so the honest sign: a query that needs the session answers with a user.
+  for (let i = 0; i < 60; i++) {
+    try {
+      const data = await gql<{ me: { uid: string } | null }>(win, 'query { me { uid } }')
+      if (data.me?.uid) return
+    } catch {
+      // still signing in
+    }
+    await sleep(500)
+  }
+  throw new Error('the app never accepted the local account')
+}
+
+/** Run a GraphQL query the way the page does: same origin, same session. */
+async function gql<T = any>(win: any, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+  const out = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'include',
+      body: ${JSON.stringify(JSON.stringify({ query, variables }))},
+    })
+    return { status: res.status, body: await res.text() }
+  })()`)
+  if (out.status !== 200) throw new Error(`graphql ${out.status}: ${out.body.slice(0, 300)}`)
+  const parsed = JSON.parse(out.body)
+  if (parsed.errors?.length) throw new Error(`graphql errors: ${JSON.stringify(parsed.errors).slice(0, 400)}`)
+  return parsed.data as T
+}
+
+test('one window signs in and its collections, requests and history survive', async ({ app }) => {
+  const win = app!
+  await signIn(win)
+
+  // ②: a collection created in this window shows up in the sidebar.
+  const collection = `e2e ${Date.now()}`
+  await clickText(win, 'New')
+  await sleep(1000)
+  // The dialog's label field is the only one with a blank placeholder; the
+  // request title box above it says "Untitled".
+  await typeInto(win, 'input[placeholder=" "]', collection)
+  await sleep(200)
+  // Two Save buttons can be on screen (the request's and the dialog's): the
+  // dialog's comes last in document order.
+  await win.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('button')].filter(
+      (e) => (e.innerText || '').trim() === 'Save',
+    )
+    buttons[buttons.length - 1].click()
+  })()`)
+  await sleep(1500)
+  let listed = false
+  for (let i = 0; i < 20; i++) {
+    const text = await win.evaluate<string>('document.body.innerText')
+    if (text.includes(collection)) {
+      listed = true
+      break
+    }
+    await sleep(500)
+  }
+  expect(listed).toBe(true)
+
+  // ⑤: a request sent from the window lands in the history, and an environment
+  // created for the account is kept with it.
+  const envName = `env ${Date.now()}`
+  await gql(
+    win,
+    'mutation ($name: String!, $variables: String!) { createUserEnvironment(name: $name, variables: $variables) { id } }',
+    { name: envName, variables: JSON.stringify({ base: 'https://echo.hoppscotch.io' }) },
+  )
+
+  await clickText(win, 'Send')
+  let history = 0
+  for (let i = 0; i < 30; i++) {
+    await sleep(1000)
+    const data = await gql<{ me: { RESTHistory: unknown[] } }>(
+      win,
+      'query { me { RESTHistory(take: 5) { id } } }',
+    )
+    history = data.me.RESTHistory.length
+    if (history > 0) break
+  }
+  expect(history).toBeGreaterThan(0)
+
+  // ⑤: signing out and back in keeps the collection and the history.
+  await win.evaluate(`fetch('/v1/auth/logout', { credentials: 'include' })`)
+  await sleep(1000)
+  const back = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/v1/auth/local', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'include',
+      body: ${JSON.stringify(JSON.stringify({ email: EMAIL, password: PASSWORD }))},
+    })
+    return { status: res.status, body: await res.text() }
+  })()`)
+  expect(back.status).toBe(200)
+  const after = await gql<{
+    me: { RESTHistory: unknown[]; environments: { name: string }[] }
+    rootRESTUserCollections: { title: string }[]
+  }>(win, `query {
+    me { RESTHistory(take: 5) { id } environments { name } }
+    rootRESTUserCollections { title }
+  }`)
+  expect(after.me.RESTHistory.length).toBeGreaterThan(0)
+  expect(after.me.environments.map((e) => e.name)).toContain(envName)
+  expect(after.rootRESTUserCollections.map((c) => c.title)).toContain(collection)
+}, 600000)
+
+test('a team workspace keeps its own collections apart from the personal ones', async ({ app }) => {
+  const win = app!
+  await signIn(win)
+
+  const teamName = `team ${Date.now()}`
+  const team = await gql<{ createTeam: { id: string; name: string } }>(
+    win,
+    'mutation ($name: String!) { createTeam(name: $name) { id name } }',
+    { name: teamName },
+  )
+  expect(team.createTeam.name).toBe(teamName)
+
+  const teamCollection = await gql<{ createRootCollection: { id: string } }>(
+    win,
+    'mutation ($teamID: ID!, $title: String!) { createRootCollection(teamID: $teamID, title: $title) { id } }',
+    { teamID: team.createTeam.id, title: `team collection ${Date.now()}` },
+  )
+  const userCollection = await gql<{ createRESTRootUserCollection: { id: string } }>(
+    win,
+    'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+    { title: `personal collection ${Date.now()}` },
+  )
+  expect(teamCollection.createRootCollection.id).not.toBe(userCollection.createRESTRootUserCollection.id)
+
+  // The personal tree does not contain the team's collection and the other way round.
+  const personal = await gql<{ rootRESTUserCollections: { id: string }[] }>(
+    win,
+    'query { rootRESTUserCollections { id } }',
+  )
+  const personalIds = personal.rootRESTUserCollections.map((c) => c.id)
+  expect(personalIds).toContain(userCollection.createRESTRootUserCollection.id)
+  expect(personalIds).not.toContain(teamCollection.createRootCollection.id)
+
+  const teamTree = await gql<{ rootCollectionsOfTeam: { id: string }[] }>(
+    win,
+    'query ($id: ID!) { rootCollectionsOfTeam(teamID: $id) { id } }',
+    { id: team.createTeam.id },
+  )
+  expect(teamTree.rootCollectionsOfTeam.map((c) => c.id)).toContain(
+    teamCollection.createRootCollection.id,
+  )
+  expect(teamTree.rootCollectionsOfTeam.map((c) => c.id)).not.toContain(
+    userCollection.createRESTRootUserCollection.id,
+  )
+}, 600000)
+
+test('a mock server answers with the saved example and logs the call', async ({ app }) => {
+  const win = app!
+  await signIn(win)
+
+  const stamp = Date.now()
+  const collection = await gql<{ createRESTRootUserCollection: { id: string } }>(
+    win,
+    'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+    { title: `mock collection ${stamp}` },
+  )
+  const collectionID = collection.createRESTRootUserCollection.id
+
+  // A saved request with one example; the database trigger derives mockExamples from it.
+  const exampleBody = `{"hello":"mock ${stamp}"}`
+  await gql(
+    win,
+    `mutation ($collectionID: ID!, $title: String!, $request: String!) {
+      createRESTUserRequest(collectionID: $collectionID, title: $title, request: $request) { id }
+    }`,
+    {
+      collectionID,
+      title: '/ping',
+      request: JSON.stringify({
+        v: '1',
+        name: '/ping',
+        method: 'GET',
+        endpoint: 'https://echo.hoppscotch.io',
+        params: [],
+        headers: [],
+        preRequestScript: '',
+        testScript: '',
+        auth: { authType: 'none', authActive: true },
+        body: { contentType: null, body: null },
+        requestVariables: [],
+        responses: {
+          [`${stamp}`]: {
+            name: 'example',
+            originalRequest: {
+              v: '1',
+              name: '/ping',
+              method: 'GET',
+              endpoint: 'https://echo.hoppscotch.io',
+              params: [],
+              headers: [],
+              preRequestScript: '',
+              testScript: '',
+              auth: { authType: 'none', authActive: true },
+              body: { contentType: null, body: null },
+              requestVariables: [],
+            },
+            code: 201,
+            status: 'Created',
+            headers: [{ key: 'content-type', value: 'application/json' }],
+            body: exampleBody,
+          },
+        },
+      }),
+    },
+  )
+
+  const mock = await gql<{ createMockServer: { id: string; serverUrlPathBased: string } }>(
+    win,
+    `mutation ($input: CreateMockServerInput!) {
+      createMockServer(input: $input) { id serverUrlPathBased }
+    }`,
+    {
+      input: {
+        name: `mock ${stamp}`,
+        collectionID,
+        workspaceType: 'USER',
+        isPublic: true,
+      },
+    },
+  )
+  const url = mock.createMockServer.serverUrlPathBased
+  console.log('mock url', url)
+
+  const answer = await win.evaluate<any>(`(async () => {
+    const res = await fetch(${JSON.stringify(url)}, { credentials: 'include' })
+    return { status: res.status, body: await res.text() }
+  })()`)
+  console.log('mock answer', answer.status, answer.body.slice(0, 120))
+  expect(answer.status).toBe(201)
+  expect(answer.body).toContain(`mock ${stamp}`)
+
+  let logged = 0
+  for (let i = 0; i < 20; i++) {
+    const data = await gql<{ mockServerLogs: unknown[] }>(
+      win,
+      'query ($id: ID!) { mockServerLogs(mockServerID: $id, skip: 0, take: 10) { id } }',
+      { id: mock.createMockServer.id },
+    )
+    logged = data.mockServerLogs.length
+    if (logged > 0) break
+    await sleep(1000)
+  }
+  expect(logged).toBeGreaterThan(0)
+}, 600000)
