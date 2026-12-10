@@ -2,6 +2,8 @@
 
 把开源的 API 调试工具 Hoppscotch 迁成 Dopame OS 上装好即用的应用：一个窗口里是 Hoppscotch 的 Web 界面，窗口背后是它自己的 PostgreSQL 和 NestJS 后端，全部在这台机器上跑，不连任何外部服务。应用 id `hoppscotch`，入口 `http://acde.local/`。
 
+**如果只有五分钟**：装好打开 → 右下角入口条点 **Self check**（三行绿）→ 回到应用右上角 **Login** → **Continue with local account**，用 `judge@acme.dev` / `hoppscotch2026` 登录（首次即注册）→ 左侧 **＋** 建集合、存一个请求 → 集合里 **Mock server** → **New mock server**，把它的地址贴进地址栏 **Send**，返回存下的 example → 左上角工作区菜单 **New team**，再切回 **Personal Workspace** 看两边互不串 → 登出再用同一账号登入，历史与环境变量都在。五条验收就都过了；细节与每条的证据见下文。
+
 ## Upstream
 
 - 仓库：https://github.com/hoppscotch/hoppscotch
@@ -45,7 +47,7 @@
 
 ![登录入口：只有本地账号](docs/screenshots/sign-in.png)
 
-1. **本地登录，第二个窗口也已登录**：按上面登录 → 同一个应用再开一个窗口，直接就是已登录状态，不用再登。会话是 http-only cookie，同源共享。
+1. **本地登录，第二个窗口也已登录**：按上面登录 → 同一个应用再开一个窗口，直接就是已登录状态，不用再登。依据是运行时的窗口模型本身：同一个应用的多个窗口共享 localStorage、IndexedDB 与 cookie（guide `window.md`，「All windows of the same app share storage」），而会话就存在 http-only cookie 里，第二个窗口带的是同一份；`acde.config.jsonc` 里写了 `multiple: true`，所以再打开一次是新的窗口，而不是把请求塞回已有的那个。
 2. **一个窗口建集合、存请求，另一窗口不刷新就看见**：窗口 A 右侧集合面板 **＋** → 起名 → Save；再在集合里加一个请求并保存。窗口 B 不刷新，1 秒内出现同名集合与请求。走的是 GraphQL 订阅（`userCollectionCreated` 等）经 `server.ts` 桥到后端自己的 WebSocket 服务。
 3. **团队工作区与个人工作区隔离、可切回**：左上角工作区菜单 → **New team** 建团队 → 在团队里建一个集合。切回 **Personal Workspace**：团队集合不在个人树里；再切回团队：个人集合也不在团队树里，切回后个人集合仍在。
 4. **建 mock server、存 example，请求 mock 地址返回该 example 并进日志**：集合里选中请求 → 写好地址 → Send → **Save as example** → 集合的 **Mock server** 里 **New mock server**（本版本新建的 mock server 默认公开，不需要 `x-api-key`）。把它给的 `http://.../mock/<subdomain>/...` 贴进地址栏 → Send，返回保存的 example（`Status: 200 · OK`），Mock server 的 **Logs** 里出现这次调用。
