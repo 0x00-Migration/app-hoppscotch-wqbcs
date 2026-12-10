@@ -72,6 +72,8 @@ acdev test e2e/acceptance.e2e.ts
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
+在全新安装上把 8 个函数挨个走了一遍（`acdev install` → 删数据目录 → `acdev dev` → `acdev action`）：`sign_in` 建号成功、`create_collection` 返回集合 id、`save_request` 存下带 example 的请求、`create_mock_server` 给出 `http://acde.local/mock/rHMtiViVT9WM8`、`send_request` 打这个地址拿到 `200 {"ok":true}`（正是存下的 example）、`create_environment` 建成 `staging`、`create_team_workspace` 带 `collectionTitle` 时连团队集合一起返回、`list_workspace` 把两个集合、一个环境、两个团队全列了出来。`/__health` 随后报 `users: 1`、`personal_collections: 2`、`mock_servers: 1`。
+
 `node tools/verify/package.mjs` 在这份 `.acde` 上逐项通过（壳里 4 个 script 都在包里、schema 与 PostgreSQL 都在、argon2 旁载在）。
 
 补充实测（脚本 `tools/verify/acceptance.mjs`，用 Chromium 直接打 `acde.local`，14 项全 PASS；它需要先 `bun add -d playwright-core`，而且只有运行时把 `acde.local` 绑成 HTTP 端口时才能跑——本机开发机云主机上 `acde.local` 走 unix socket，这个脚本是在绑了端口的 Windows 桌面上跑的，e2e 才是现在每次都跑的那套）：空库首次登录成功；第二窗口已登录；集合 **334 ms** 出现在第二个窗口且未刷新；个人/团队互不串；mock 返回 example 且日志落库；登出再登入后环境变量与历史都在。`tools/verify/package.mjs` 在装包前体检产物（包内 module script、壳里每个 script 是否存在、后端入口/schema/PostgreSQL 是否齐、有没有残留构建机绝对路径），改坏一处就 FAIL。
@@ -121,7 +123,7 @@ acdev test e2e/acceptance.e2e.ts
 | `create_mock_server` | 给集合建公开 mock server，返回 URL | ④ |
 | `create_team_workspace` | 建团队工作区，可顺带建一个集合 | ③ |
 | `list_workspace` | 读出集合、历史条数、环境变量、团队（`readOnly`） | ①③⑤ |
-| `send_request` | 像点 Send 一样发一个 HTTP 请求（经 `/proxy`），返回状态码与正文 | ④⑤ |
+| `send_request` | 像点 Send 一样发一个 HTTP 请求（经 `/proxy`），返回状态码、类型与正文 | ④ |
 | `create_environment` | 建一个环境并写进变量 | ⑤ |
 
 验法（本机运行时）：
@@ -131,11 +133,13 @@ acdev action hoppscotch sign_in '{"email":"judge@acme.dev","password":"hoppscotc
 acdev action hoppscotch create_collection '{"title":"Manager demo"}'
 acdev action hoppscotch save_request '{"collectionId":"<id>","title":"Probe","url":"http://acde.local/mock/<sub>","exampleBody":"{\"ok\":true}"}'
 acdev action hoppscotch create_mock_server '{"collectionId":"<id>","name":"demo mock"}'
-acdev action hoppscotch create_team_workspace '{"name":"Team A","collection":"Team requests"}'
+acdev action hoppscotch create_team_workspace '{"name":"Team A","collectionTitle":"Team requests"}'
 acdev action hoppscotch send_request '{"url":"https://echo.hoppscotch.io"}'
 acdev action hoppscotch create_environment '{"name":"staging","variables":[{"key":"BASE_URL","value":"https://echo.hoppscotch.io"}]}'
 acdev action hoppscotch list_workspace '{}'
 ```
+
+`send_request` 不写历史：历史条目是页面在响应回来后自己记的，函数只负责把请求发出去并回答结果。要让请求进历史，照上面第 5 条在页面里点一次 Send。
 
 e2e 里也有对应用例 `the manager AI drives the app through declared actions`（`acdev test -t "manager AI"`），8 个函数各走一遍，并核对 mock URL 返回保存的 example（单跑 48 秒，15 个断言）。
 
