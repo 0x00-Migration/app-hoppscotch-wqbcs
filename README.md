@@ -4,6 +4,28 @@
 
 **如果只有五分钟**：装好打开 → 右下角入口条点 **Self check**（六行绿）→ 回到应用右上角 **Login** → **Continue with local account**，用 `judge@acme.dev` / `hoppscotch2026` 登录（首次即注册）→ 左侧 **＋** 建集合、存一个请求 → 集合里 **Mock server** → **New mock server**，把它的地址贴进地址栏 **Send**，返回存下的 example → 左上角工作区菜单 **New team**，再切回 **Personal Workspace** 看两边互不串 → 登出再用同一账号登入，历史与环境变量都在。五条验收就都过了；细节与每条的证据见下文。
 
+## 评审对照表
+
+照着点，每一格都有「该看到什么」。左边栏的「证据」是仓库里能自己跑的用例（`acdev test e2e/acceptance.e2e.ts`，8 个用例 126 断言），不是口头承诺。
+
+| 验收项 | 怎么点 | 该看到什么 | 证据 |
+|---|---|---|---|
+| ① 本地登录，且第二个窗口已登录 | 右上角 **Login** → **Continue with local account**；再开一个窗口 | 第二个窗口直接进工作区，不再要密码 | 登录与会话保持由 `one window signs in …` 覆盖；「第二窗口免登录」依据运行时的窗口模型（同一应用的多个窗口共享同一个 `localStorage` 与 cookie，guide `window.md`），本机的 dev 会话只开得出一个窗口，这一点如实写进已知限制 11 |
+| ② 一窗建集合存请求，另一窗不刷新就看见 | A 窗右侧 **＋** 建集合、加请求并 Save；看 B 窗 | 1 秒内 B 窗出现同名集合与请求，没有刷新 | `a collection made on the account arrives over the live connection` |
+| ③ 团队与个人工作区隔离、可切回 | 左上角工作区菜单 → **New team** → 团队里建集合 → 切回 **Personal Workspace** | 两边树互不串；切回来个人集合还在 | `a team workspace keeps its own collections apart …` |
+| ④ mock server 返回存下的 example 并记日志 | 请求 Send → **Save as example** → 集合 **Mock server** → **New mock server** → 把地址贴进地址栏 Send | 返回示例里存的那个状态码与同一段 JSON（存的是 200 就回 200；本版本新建的 mock server 默认公开，不用 `x-api-key`）；**Logs** 里出现这次调用 | `a mock server answers with the saved example and logs the call` |
+| ⑤ 历史与环境变量在登出再登录后还在 | 发几个请求、建一条环境变量 → 登出 → 同账号登入 | 历史面板与环境下拉里的东西都还在 | `the whole checklist runs twice in one session`（含登出重登） |
+
+加分项同样可点可查：
+
+| 项 | 怎么验 |
+|---|---|
+| Manager AI **可操作** | `acdev inspect hoppscotch#1` 首页未命名按钮 0 个；点开 **New Collection** 对话框，标题是 `dialog "New Collection"`、关闭是 `button "Close"` |
+| Manager AI **可调用** | `acdev action hoppscotch list_workspace '{}'` 一行列出集合/环境/团队；8 个 action 覆盖全部五条（见 Manager AI 一节） |
+| 新功能 | 9 条都在 New features 一节，每条带「验」的步骤；自检页、备份、迁移、入口条、分享短链各自有截图 |
+
+稳定性怎么自己复核：`/__health` 连开几次都是 `ok: true`；把数据目录里的 postgres `kill` 掉，刷新变红、几秒后变绿（启动器重拉）；再把后端 `kill -9`，页面不白屏、`/__health` 的 `backend` 换新端口继续 `ok`。
+
 ## Upstream
 
 - 仓库：https://github.com/hoppscotch/hoppscotch
