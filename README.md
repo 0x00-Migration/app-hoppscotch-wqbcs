@@ -30,6 +30,7 @@ acdev check          # 校验 acde.config.jsonc
 
 ```bash
 # 1. 前端（约 6–8 分钟，产物 36 MB）
+#    先按 patches/README.md 里「upstream/.env」那节写好 VITE_* 变量（该文件被上游 .gitignore 排除）
 cd upstream && CI=1 pnpm --filter @hoppscotch/selfhost-web build
 # 产物在 upstream/packages/hoppscotch-selfhost-web/dist，复制到 vendor/web
 
