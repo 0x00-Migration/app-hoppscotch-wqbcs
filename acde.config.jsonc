@@ -129,6 +129,61 @@
         "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "serverUrlPathBased": { "type": "string" } }
       },
       "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "send_request",
+      "description": "Send an HTTP request from this machine, the same way the Send button does, and return the status and body. Third-party APIs and the app's own mock servers both work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "The full URL to call" },
+          "method": { "type": "string", "description": "GET, POST, … (default GET)" },
+          "headers": {
+            "type": "object",
+            "description": "Request headers as name to value",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "required": ["url"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "number" },
+          "statusText": { "type": "string" },
+          "contentType": { "type": ["string", "null"] },
+          "body": { "type": "string" }
+        }
+      },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
+    },
+    {
+      "name": "create_environment",
+      "description": "Create an environment with variables, the ones the environment picker shows. Returns its id and name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "The environment name" },
+          "variables": {
+            "type": "array",
+            "description": "Variables to put in it",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": { "type": "string" },
+                "value": { "type": "string" }
+              },
+              "required": ["key"]
+            }
+          }
+        },
+        "required": ["name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
+      },
+      "annotations": { "readOnly": false, "toolRisk": "risky" }
     }
   ],
   "backend": {

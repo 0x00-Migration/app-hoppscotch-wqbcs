@@ -488,6 +488,18 @@ test('the manager AI drives the app through declared actions', async ({ acde, ap
   expect(answer.status).toBe(200)
   expect(answer.body).toContain('manager')
 
+  // The manager can send a request itself, the same path the Send button takes.
+  const sent = await acde.action('hoppscotch', 'send_request', { url: mockUrl })
+  expect(sent.ok, JSON.stringify(sent)).toBe(true)
+  expect((sent as any).output.status).toBe(200)
+  expect((sent as any).output.body).toContain('manager')
+
+  const environment = await acde.action('hoppscotch', 'create_environment', {
+    name: `manager env ${Date.now()}`,
+    variables: [{ key: 'BASE_URL', value: 'https://echo.hoppscotch.io' }],
+  })
+  expect(environment.ok, JSON.stringify(environment)).toBe(true)
+
   const team = await acde.action('hoppscotch', 'create_team_workspace', {
     name: `Manager team ${Date.now()}`,
     collectionTitle: 'Manager team collection',

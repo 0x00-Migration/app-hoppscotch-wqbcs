@@ -74,7 +74,7 @@ acdev test e2e/acceptance.e2e.ts
 2. **本机请求代理 `/proxy` 并设为默认拦截器**：替代上游的浏览器扩展/桌面 agent，页面里的请求由本机后端代发，同时能识别本机地址直连内嵌后端。验：地址栏贴 `https://echo.hoppscotch.io` → Send 返回 200；贴本机 `http://acde.local/mock/<subdomain>/...` → Send 返回保存的 example（不经过运行时网关，不出现 502）。
 3. **mock server 默认公开**：新建即不需要 `x-api-key`。验：新建 mock server 后直接 `curl` 它的地址，返回 example。
 4. **包内页面脚本 `__acde-a11y.js`**：给图标按钮补可读名字（见 Manager AI）。验：`acdev inspect hoppscotch#1` 里原来一片 `button "button"`，现在首页 176 个可交互元素只剩 1 个未命名（一个纯装饰的 svg，已标 `aria-hidden`）。
-5. **包内页面脚本 `__acde-actions.js` + 6 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
+5. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 ## Manager AI
 
@@ -83,7 +83,7 @@ acdev test e2e/acceptance.e2e.ts
 - `vendor/web/__acde-a11y.js`：按 svg 形状指纹把图标映射成名字（静态表，形如 `i67evl_36 → Downloads`），`MutationObserver` 增量处理 SPA 重渲染；有文字的按钮删掉占位 `aria-label`，让文字成为名字；`[tabindex='0']` 的 div（头像）补 `role="button"` 与名字；按钮内已命名的装饰 svg 标 `aria-hidden`。
 - 也验证过：`acdev inspect` 输出里首页只剩 1 个未命名元素（那是个纯装饰 svg）。限制：没有 tooltip 又不在静态表里的图标拿不到名字；隐藏面板里的按钮仍是 `"button"`（不可见，不影响清单操作）。
 
-**Callable（声明的函数）**。`acde.config.jsonc` 的 `actions` 里声明了 6 个，覆盖 5 条核心功能中的 4 条；处理器在 `vendor/web/__acde-actions.js`，用 `acde:actions` 的 `handle` 注册，全部走页面自己的 `/v1/auth/local` 和 `/graphql`（不绕过应用本身）：
+**Callable（声明的函数）**。`acde.config.jsonc` 的 `actions` 里声明了 8 个，5 条核心功能每条都至少有一个函数够到；处理器在 `vendor/web/__acde-actions.js`，用 `acde:actions` 的 `handle` 注册，全部走页面自己的 `/v1/auth/local`、`/graphql` 和 `/proxy`（不绕过应用本身）：
 
 | 函数 | 干什么 | 对应清单 |
 | --- | --- | --- |
@@ -93,6 +93,8 @@ acdev test e2e/acceptance.e2e.ts
 | `create_mock_server` | 给集合建公开 mock server，返回 URL | ④ |
 | `create_team_workspace` | 建团队工作区，可顺带建一个集合 | ③ |
 | `list_workspace` | 读出集合、历史条数、环境变量、团队（`readOnly`） | ①③⑤ |
+| `send_request` | 像点 Send 一样发一个 HTTP 请求（经 `/proxy`），返回状态码与正文 | ④⑤ |
+| `create_environment` | 建一个环境并写进变量 | ⑤ |
 
 验法（本机运行时）：
 
@@ -102,12 +104,14 @@ acdev action hoppscotch create_collection '{"title":"Manager demo"}'
 acdev action hoppscotch save_request '{"collectionId":"<id>","title":"Probe","url":"http://acde.local/mock/<sub>","exampleBody":"{\"ok\":true}"}'
 acdev action hoppscotch create_mock_server '{"collectionId":"<id>","name":"demo mock"}'
 acdev action hoppscotch create_team_workspace '{"name":"Team A","collection":"Team requests"}'
+acdev action hoppscotch send_request '{"url":"https://echo.hoppscotch.io"}'
+acdev action hoppscotch create_environment '{"name":"staging","variables":[{"key":"BASE_URL","value":"https://echo.hoppscotch.io"}]}'
 acdev action hoppscotch list_workspace '{}'
 ```
 
-e2e 里也有对应用例 `the manager AI drives the app through declared actions`（`acdev test -t "manager AI"`），6 个函数各走一遍，并核对 mock URL 返回保存的 example。
+e2e 里也有对应用例 `the manager AI drives the app through declared actions`（`acdev test -t "manager AI"`），8 个函数各走一遍，并核对 mock URL 返回保存的 example（单跑 48 秒，15 个断言）。
 
-风险标注按实际行为写：`list_workspace` 是 `readOnly`，其余五个会写数据（建账号、建集合、存请求、建 mock、建团队），标 `risky` 并要求用户确认。本地 `acdev action` 调试时调用不经过审批，结果里带 `approved: false`。
+风险标注按实际行为写：`list_workspace` 是 `readOnly`，其余七个会发请求或写数据（建账号、建集合、存请求、建 mock、建团队），标 `risky` 并要求用户确认。本地 `acdev action` 调试时调用不经过审批，结果里带 `approved: false`。
 
 ## AI tools
 

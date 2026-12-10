@@ -213,6 +213,73 @@ const handlers = {
 
     return { ok: true, output: data.createMockServer }
   },
+
+  async send_request(args) {
+    const url = args.url
+    if (typeof url !== "string" || url.trim() === "") {
+      return { error: { code: "bad_args", message: "url is required" } }
+    }
+
+    // The same path the Send button takes: through /proxy, so a third-party
+    // API is not stopped by CORS and a mock address stays on this machine.
+    const headers = {}
+    for (const [key, value] of Object.entries(args.headers ?? {})) {
+      if (typeof value === "string") headers[key] = value
+    }
+
+    let response
+    try {
+      response = await fetch("/proxy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ url, method: args.method ?? "GET", headers }),
+      })
+    } catch (error) {
+      return { error: { code: "failed", message: String(error?.message ?? error) } }
+    }
+
+    const body = await response.json().catch(() => null)
+    if (!body || body.success !== true) {
+      return { error: { code: "failed", message: body?.message ?? `proxy answered ${response.status}` } }
+    }
+
+    const text = Buffer.from(body.data ?? "", "base64").toString("utf8")
+    return {
+      ok: true,
+      output: {
+        status: body.status,
+        statusText: body.statusText,
+        contentType: body.headers?.["content-type"] ?? null,
+        body: text.length > 2000 ? `${text.slice(0, 2000)}…` : text,
+      },
+    }
+  },
+
+  async create_environment(args) {
+    const name = args.name
+    if (typeof name !== "string" || name.trim() === "") {
+      return { error: { code: "bad_args", message: "name is required" } }
+    }
+
+    const variables = Array.isArray(args.variables) ? args.variables : []
+    const cleaned = []
+    for (const variable of variables) {
+      if (typeof variable?.key !== "string" || variable.key === "") {
+        return { error: { code: "bad_args", message: "every variable needs a key" } }
+      }
+      cleaned.push({ key: variable.key, value: String(variable.value ?? ""), secret: false })
+    }
+
+    const data = await graphql(
+      `mutation ($name: String!, $variables: String!) {
+        createUserEnvironment(name: $name, variables: $variables) { id name }
+      }`,
+      { name, variables: JSON.stringify(cleaned) },
+    )
+
+    return { ok: true, output: data.createUserEnvironment }
+  },
 }
 
 const boot = async () => {
