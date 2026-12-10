@@ -70,7 +70,7 @@ rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（427.08 秒，97 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（状态码取示例里存的那个，e2e 存的是 201；正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（427.08 秒，97 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。整机搬迁实测（同一份包，模拟换机器）：在一台有 `dbg@acme.dev`（1 个集合、1 个团队、2 个环境变量、1 个请求历史）的实例上 `GET /__backup?full=1` 存下文件；删掉整个数据目录、`acdev install`、冷启动，`/__health` 报 `users: 0`；把文件 `POST` 到 `/__restore`（不带 `?replace=1`），返回 `ok: true`、`restored 8 row(s)`、`leftover: []`、`skippedTables: ["InfraConfig"]`；随后用原邮箱和原密码 `POST /v1/auth/local` 得 200，`rootRESTUserCollections` 里是 `migrated collection`，`myTeams` 里是 `migrated team`，`me.environments` 里是 `migrated env` 与它的变量。全程没有手工改库。
 
@@ -99,8 +99,8 @@ acdev test e2e/acceptance.e2e.ts
    - 验：地址栏打开 `http://acde.local/__backup?full=1`，下载 `hoppscotch-migration-<时间>.json`（键 `kind` 为 `migration`）；打开 `http://acde.local/__restore`，选这个文件、勾上「overwrite what is already here」、点 Restore，返回的 JSON 里 `ok: true`，`message` 是 `restored N row(s); M account(s) can sign in with their old password`；用原来的邮箱和密码登录，集合、历史、环境变量都还在（e2e 的 `a migration export restores onto a wiped install` 就是这么走的，含登出后重新登录）。
    - 不勾覆盖直接提交，得到 409 与 `this install already has 1 account(s); pass ?replace=1 to overwrite`。
 4. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
-5. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157–175 个按钮/角色按钮未命名 0 个（数目随当时开了几个面板浮动，最新一次是 173/0）；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
-6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
+5. **包内页面脚本 `__acde-a11y.js`**（和下一节 Manager AI 的 Operable 是同一件事，不重复算两条）：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157–175 个按钮/角色按钮未命名 0 个（数目随当时开了几个面板浮动，最新一次是 173/0）；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
+6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**（和下一节 Callable 是同一件事）：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 ## Manager AI
 
