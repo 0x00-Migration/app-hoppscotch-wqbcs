@@ -946,7 +946,13 @@ async function restoreDump(dump: unknown, options: { replace: boolean }): Promis
             await client.query(
               `insert into ${quoteIdent(name)} (${columns.map(quoteIdent).join(", ")})
                values (${columns.map((_, index) => `$${index + 1}`).join(", ")})`,
-              columns.map((column) => row[column]),
+              // pg turns a JS array into a Postgres array literal, which is
+              // not what a jsonb column wants; objects and arrays go in as JSON
+              // text and let the column parse them.
+              columns.map((column) => {
+                const value = row[column]
+                return value !== null && typeof value === "object" ? JSON.stringify(value) : value
+              }),
             )
             entry.inserted += 1
             entry.error = undefined
