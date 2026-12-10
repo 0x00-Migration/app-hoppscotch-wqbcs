@@ -61,11 +61,14 @@
 # 两者共用同一个运行时缓存目录，同时存在时复制出来的 web/assets 会缺文件
 # （表现为页面一片 404、登录框不出来），看起来像应用坏了。
 acdev stop --session <pid>
+# 会话号记不住时按进程找：进程的参数是 `cli.js dev`，不是 `acdev dev`，
+# 用 `pkill -f acdev` 会把自己的 shell 一起杀掉。
+ps -eo pid,args | awk '/[c]li\.js dev/ {print $1}' | xargs -r kill
 rm -rf /runtime/cache/user/acdev/dev/review-*
 acdev test e2e/acceptance.e2e.ts
 ```
 
-用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；以及 manager AI 通过声明的 actions 走完整条清单（见 Manager AI）。7 个用例，最近一次 7/7（373.43 秒，73 个断言，含 7 次冷启动）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
+用例覆盖：①本地账号登录 + 登出再登录后集合/历史/环境变量都在（⑤）；③团队与个人工作区互不串；④mock server 用保存的 example 应答（HTTP 201，正文一致）且日志落库；②的机制（账号变更经订阅通道实时下发）；一次普通使用之后页面零 console 错误（同时验自检页三项全绿、导出的 JSON 里没有凭据）；manager AI 通过声明的 actions 走完整条清单（见 Manager AI）；以及把整库导出之后覆盖装回、再用原密码登录（含 8 次冷启动）。8 个用例，最近一次 **8/8**（432.34 秒，95 个断言）。其中「the whole checklist runs twice in one session」对应评分里的「清单两遍」：同一个会话里把五条验收走两遍——界面上建集合、建带 example 的请求、配 mock server、从窗口 Send、建团队并在团队里建集合、核对两个工作区互不串——两轮之后经 `/v1/auth/logout` 登出、用同一账号重新登入，两轮的集合、历史、环境变量、团队集合都还在，页面零 console 错误（约 60 秒，28 个断言）。
 
 冷启动实测（就在这份包上做的）：`acdev install` 之后删掉整个应用数据目录（`~/.local/share/acde/apps/hoppscotch`）再打开应用，第一次启动自己建库、建表、起后端，`/__health` 返回 `ok: true` 且六个计数全是 0；用本地账号登录一次，同一页面再查变成 `users: 1`；`/__backup` 当场下载，`tables.users` 只有 `uid / email / displayName / createdOn` 四个字段。`node tools/verify/package.mjs` 在这份 `.acde` 上逐项通过（壳里 4 个 script 都在包里、schema 与 PostgreSQL 都在、argon2 旁载在）。
 
@@ -84,9 +87,12 @@ acdev test e2e/acceptance.e2e.ts
    - 故意弄坏一项再打开：在数据目录里 `kill` 掉 postgres 进程，刷新页面，第二行变 `failed` 并说明原因（几秒后启动器会把它拉回来，刷新又变绿）。
 2. **账号数据导出 `GET /__backup`**：把账号拥有的一切打成一个 JSON 文件下载：个人集合与请求、环境变量、请求历史、团队与成员、团队集合与请求、mock server 与它的调用日志。迁机器前先存一份，不用对着界面截图。导出内容刻意不含密码哈希、刷新令牌、实例密钥——这个文件是拿来搬的，不是拿来泄的。
    - 验：地址栏打开 `http://acde.local/__backup`，浏览器直接下载 `hoppscotch-backup-<时间>.json`；打开文件，`counts` 里的数字和界面上看到的一致，`tables.users` 里只有 `uid / email / displayName / createdOn` 四个字段。
-3. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
-4. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157 个可交互元素未命名 0 个；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
-5. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
+3. **迁移导出与导入 `GET /__backup?full=1` + `GET/POST /__restore`**：上面那份导出是给人看的，搬机器需要的是整台库。`?full=1` 导出所有表的所有列（含 `User.localPassword` 里的 argon2 哈希与刷新令牌，文件本身就是凭据，`note` 里写明了），`/__restore` 把它装回去：没装过的干净实例直接 POST 即可，已经有账号的实例必须先 `?replace=1` 才会覆盖，否则返回 409 说明原因。装回时按行插入、外键挡住的行下一轮再试，最后逐表报告插入/跳过条数，装不进去的表列在 `leftover` 里而不是悄悄丢掉。
+   - 验：地址栏打开 `http://acde.local/__backup?full=1`，下载 `hoppscotch-migration-<时间>.json`（键 `kind` 为 `migration`）；打开 `http://acde.local/__restore`，选这个文件、勾上「overwrite what is already here」、点 Restore，返回的 JSON 里 `ok: true`，`message` 是 `restored N row(s); M account(s) can sign in with their old password`；用原来的邮箱和密码登录，集合、历史、环境变量都还在（e2e 的 `a migration export restores onto a wiped install` 就是这么走的，含登出后重新登录）。
+   - 不勾覆盖直接提交，得到 409 与 `this install already has 1 account(s); pass ?replace=1 to overwrite`。
+4. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
+5. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157 个可交互元素未命名 0 个；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
+6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 ## Manager AI
 
@@ -144,12 +150,12 @@ e2e 里也有对应用例 `the manager AI drives the app through declared action
 2. **没有邮件能力**：邀请成员、找回密码靠发信，本版本没配 SMTP，这些邮件发不出去。
 3. **没有浏览器扩展和桌面 agent**：用 `/proxy` 代替（已设为默认拦截器），请求由本机发出。
 4. **不是多用户服务器**：单机应用，数据库在应用数据目录，`DATA_ENCRYPTION_KEY` 首启随机生成写进同目录 `secret.key`（0600）。搬机器要连 `postgres/` 一起搬 `secret.key`，否则加密字段解不开。
-5. **首次启动慢**：要 `initdb`（3–10 秒）再跑迁移，界面出来约 15–30 秒；之后 3–5 秒。
+5. **首次启动慢**：要 `initdb`（3–10 秒）再跑迁移，界面出来约 20–35 秒（这台 2 核 4 GB 的机器上实测 32 秒），启动页会从第 8 秒起显示已经过去多少秒并说明第一次要建库；之后 3–5 秒。
 6. **包比较大**：`vendor/` 约 182 MB（PostgreSQL 123 MB、前端 37 MB、后端 22 MB），`acdev build` 会给体积警告，这是接受的取舍。
 7. **没有自动更新、没有代码签名**，上游版本检查与遥测一律关闭。
 8. **未实现上游的桌面应用入口**（`/v1/auth/desktop`）。
 9. **上游 JSON 查看器会在 console 里留一行 `[JSONLens] Failed to initialize scroller`**：响应面板太矮、滚动条出不来时它会放弃初始化并打印这行，页面没有任何可见变化。e2e 的「零 console 错误」断言把这一条单独列出来，不做静默忽略的通用过滤。
-10. **导出没有对应的导入**：`/__backup` 只保证「数据有个副本、能读、能分析」，格式不是可以直接恢复的备份，恢复要自己按 JSON 写回去。做导入需要先决定冲突合并规则，这一版没做，也不假装做了。
+10. **导入只有「覆盖」一种合并方式**：`/__restore` 要么装进空库，要么 `?replace=1` 清空再装，没有逐行合并、没有按账号挑选。两个账号合成一个库还没做——合并会牵出 id 冲突与权限归属，这一版不猜。不带 `?replace=1` 时它对已有数据的实例返回 409，不会悄悄覆盖。
 11. **没在真正的干净机首装**：开发机没有 `/dev/kvm`，`acdev vm` 起不了 Dopame OS 客体，`acdev dev --desktop dopame` 也装不了桌面包；单应用 dev 会话一个应用只占一个窗口，所以「两窗同时在线」是靠订阅通道 + Chromium 双窗口脚本验的，没有在运行时里同时开两窗截图。
 
 ## 目录

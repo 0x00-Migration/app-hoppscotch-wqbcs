@@ -851,3 +851,103 @@ test('the whole checklist runs twice in one session', async ({ acde, app }) => {
     .filter((line) => !/\[JSONLens\] Failed to initialize scroller/.test(line))
   expect(noise.join('\n')).toBe('')
 }, 600000)
+
+// A migration is only half done by exporting: the file has to go back in. This
+// takes a full export of a used account, wipes the database through the same
+// endpoint a person would use, restores the file, and then signs in again with
+// the old password to see the old data.
+test('a migration export restores onto a wiped install', async ({ app }) => {
+  const win = app!
+  await signIn(win)
+
+  const title = `carried over ${Date.now()}`
+  await gql(
+    win,
+    'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+    { title },
+  )
+  await sendRequest(win)
+  await sleep(2000)
+
+  const full = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/__backup?full=1')
+    const body = await res.json()
+    return {
+      status: res.status,
+      attachment: res.headers.get('content-disposition'),
+      kind: body.kind,
+      counts: body.counts,
+      userFields: Object.keys(body.tables.User[0] ?? {}),
+      hashKind: (body.tables.User[0]?.localPassword ?? '').split('$')[1],
+      raw: JSON.stringify(body),
+    }
+  })()`)
+  expect(full.status).toBe(200)
+  expect(full.attachment).toContain('filename="hoppscotch-migration-')
+  expect(full.kind).toBe('migration')
+  // The migration file is the whole database, credentials included: that is
+  // what makes the old password work on the new machine. The stored hash is an
+  // argon2 string, which is exactly what this build is supposed to produce.
+  expect(full.userFields).toContain('localPassword')
+  expect(full.hashKind).toBe('argon2id')
+  expect(full.counts.User).toBeGreaterThan(0)
+  expect(full.counts.UserCollection).toBeGreaterThan(0)
+
+  const post = (query: string) => `(async () => {
+    const res = await fetch('/__restore${query}', { method: 'POST', body: ${JSON.stringify(full.raw)} })
+    return { status: res.status, body: await res.json() }
+  })()`
+
+  const refused = await win.evaluate<any>(post(''))
+  expect(refused.status).toBe(409)
+  expect(refused.body.ok).toBe(false)
+  expect(refused.body.message).toContain('replace=1')
+
+  const restored = await win.evaluate<any>(post('?replace=1'))
+  expect(restored.status).toBe(200)
+  expect(restored.body.ok).toBe(true)
+  expect(restored.body.message).toContain('sign in with their old password')
+  expect(restored.body.tables.User.inserted).toBeGreaterThan(0)
+
+  // Every row found a place, including the ones behind deferrable unique
+  // constraints, and the install's own secrets were left alone.
+  expect(restored.body.leftover).toEqual([])
+  expect(restored.body.tables.UserCollection.inserted).toBeGreaterThan(0)
+  expect(restored.body.skippedTables).toContain('InfraConfig')
+  const dropped = Object.entries(restored.body.tables as Record<string, any>)
+    .filter(([, entry]) => entry.error)
+    .map(([name]) => name)
+  expect(dropped).toEqual([])
+
+  // Sign out, sign in with the same password the export carried, and look for
+  // the collection that only existed before the wipe.
+  await win.evaluate(`fetch('/v1/auth/logout').then((r) => r.status)`)
+  await sleep(1000)
+  const signed = await win.evaluate<any>(`(async () => {
+    const res = await fetch('/v1/auth/local', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: ${JSON.stringify(EMAIL)}, password: ${JSON.stringify(PASSWORD)} }),
+    })
+    return res.status
+  })()`)
+  expect(signed).toBe(200)
+
+  let seen = false
+  for (let i = 0; i < 20 && !seen; i++) {
+    const data = await gql<{ rootRESTUserCollections: { title: string }[] }>(
+      win,
+      'query { rootRESTUserCollections { title } }',
+    )
+    seen = data.rootRESTUserCollections.some((collection) => collection.title === title)
+    if (!seen) await sleep(500)
+  }
+  expect(seen).toBe(true)
+
+  const me = await gql<{ me: { uid: string; RESTHistory: { id: string }[] } | null }>(
+    win,
+    'query { me { uid RESTHistory(take: 5) { id } } }',
+  )
+  expect(me.me?.uid).toBeTruthy()
+  expect(me.me!.RESTHistory.length).toBeGreaterThan(0)
+}, 600000)

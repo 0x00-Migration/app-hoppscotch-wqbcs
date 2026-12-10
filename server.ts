@@ -689,6 +689,62 @@ async function healthReport() {
   }
 }
 
+const RESTORE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Restore Hoppscotch data</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0b0f14; color:#dfe6ef;
+         font:15px/1.6 ui-sans-serif, system-ui, sans-serif; }
+  main { width:min(38rem, 92vw); }
+  h1 { font-size:1.15rem; font-weight:600; margin:0 0 .4rem; }
+  p { color:#8b98a9; margin:0 0 1.2rem; }
+  form { display:grid; gap:.8rem; }
+  input[type=file] { padding:.7rem; border:1px dashed #263241; border-radius:.6rem; background:#0f151c; color:#dfe6ef; }
+  label { display:flex; gap:.5rem; align-items:center; color:#8b98a9; }
+  button { justify-self:start; padding:.6rem 1.2rem; border-radius:.5rem; border:0; background:#2ec4b6; color:#04110f;
+           font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  pre { margin:1.2rem 0 0; padding:1rem; border-radius:.6rem; background:#0f151c; color:#cdd7e3;
+        white-space:pre-wrap; max-height:20rem; overflow:auto; font-size:13px; }
+</style></head>
+<body><main>
+  <h1>Restore Hoppscotch data</h1>
+  <p>Pick the <code>hoppscotch-migration-*.json</code> file from <code>/__backup?full=1</code>. Accounts, collections,
+     requests, environments, history, teams and mock servers come back with it. Colours and the page check first.</p>
+  <form id="f">
+    <input id="file" type="file" accept="application/json,.json" aria-label="Migration file" />
+    <label><input id="replace" type="checkbox" /> overwrite what is already here</label>
+    <button id="go" type="submit">Restore</button>
+  </form>
+  <pre id="out" hidden></pre>
+  <script>
+    const form = document.getElementById("f")
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault()
+      const file = document.getElementById("file").files[0]
+      const out = document.getElementById("out")
+      out.hidden = false
+      if (!file) { out.textContent = "Choose the migration file first."; return }
+      const button = document.getElementById("go")
+      button.disabled = true
+      out.textContent = "Restoring " + file.name + "..."
+      try {
+        const query = document.getElementById("replace").checked ? "?replace=1" : ""
+        const response = await fetch("/__restore" + query, { method: "POST", body: await file.text() })
+        const body = await response.text()
+        try { out.textContent = JSON.stringify(JSON.parse(body), null, 2) } catch { out.textContent = body }
+      } catch (error) {
+        out.textContent = String(error)
+      } finally {
+        button.disabled = false
+      }
+    })
+  </script>
+</main></body></html>
+`
+
 const HEALTH_PAGE = (report: Awaited<ReturnType<typeof healthReport>>) => `<!doctype html>
 <meta charset="utf-8">
 <title>Hoppscotch - self check</title>
@@ -719,7 +775,7 @@ ${report.checks
   .join(", ")}</td></tr>
 <tr><td>storage</td><td>${report.dataDir}</td></tr>
 </table>
-<p class="meta">Machine-readable: <code>?format=json</code>. Full data export: <a href="/__backup">/__backup</a>.</p>
+<p class="meta">Machine-readable: <code>?format=json</code>. Data export: <a href="/__backup">/__backup</a>, everything including credentials: <a href="/__backup?full=1">/__backup?full=1</a>, put one back: <a href="/__restore">/__restore</a>.</p>
 `
 
 /** Every table a person would be upset to lose, keyed by a readable name. */
@@ -762,6 +818,171 @@ async function backupDump() {
       counts: Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.length])),
       tables,
     }
+  } finally {
+    await client.end()
+  }
+}
+
+function quoteIdent(name: string) {
+  return `"${name.replace(/"/g, '""')}"`
+}
+
+/** Every table the schema created, read from the catalogue rather than hard-coded. */
+async function baseTables(client: Client) {
+  const result = await client.query(
+    `select table_name from information_schema.tables
+      where table_schema = 'public' and table_type = 'BASE TABLE'
+      order by table_name`,
+  )
+  return result.rows.map((row: { table_name: string }) => row.table_name)
+}
+
+/**
+ * The same export, but complete: every column of every table, credentials
+ * included. This is the file you carry to the new machine - it is a
+ * migration, not a share link, so it has to be the whole database.
+ */
+async function backupDumpFull() {
+  if (databasePort === 0) throw new Error("the database is not running")
+  const client = await connectAs("hoppscotch", databasePort)
+  try {
+    const tables: Record<string, unknown[]> = {}
+    for (const name of await baseTables(client)) {
+      const result = await client.query(
+        `select coalesce(json_agg(row_to_json(rows)), '[]'::json) as data
+           from (select * from ${quoteIdent(name)}) rows`,
+      )
+      tables[name] = result.rows[0]?.data ?? []
+    }
+    return {
+      app: "hoppscotch",
+      kind: "migration",
+      exportedAt: new Date().toISOString(),
+      note: "Every column of every table, including password hashes. Treat it like a password file.",
+      counts: Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.length])),
+      tables,
+    }
+  } finally {
+    await client.end()
+  }
+}
+
+/**
+ * Instance-scoped rows: the signing secret, the encryption key, mail settings.
+ * They belong to this install, not to the account being moved, and taking
+ * another machine's copy would leave fields this machine cannot decrypt. The
+ * migration file still carries them (it is a copy of the database); restore
+ * simply leaves the local ones alone and says so.
+ */
+const INSTANCE_TABLES = new Set(["InfraConfig"])
+
+type RestoreReport = {
+  ok: boolean
+  replaced: boolean
+  skippedTables?: string[]
+  tables: Record<string, { inserted: number; skipped: number; error?: string }>
+  leftover: string[]
+  message: string
+}
+
+/**
+ * Put a full export back. Rows go in one statement at a time so a row that
+ * points at a row not yet inserted can simply be retried on the next pass
+ * instead of failing the whole restore; whatever is still unplaceable after a
+ * few passes is reported, not silently dropped.
+ */
+async function restoreDump(dump: unknown, options: { replace: boolean }): Promise<RestoreReport> {
+  if (databasePort === 0) throw new Error("the database is not running")
+  const payload = dump as { kind?: string; tables?: Record<string, Record<string, unknown>[]> }
+  if (!payload || payload.kind !== "migration" || !payload.tables)
+    throw new Error("this is not a migration export - use the file that GET /__backup?full=1 gives you")
+
+  const client = await connectAs("hoppscotch", databasePort)
+  try {
+    const present = new Set(await baseTables(client))
+    const incoming = Object.entries(payload.tables).filter(
+      ([name, rows]) =>
+        present.has(name) && !INSTANCE_TABLES.has(name) && Array.isArray(rows) && rows.length > 0,
+    )
+    if (incoming.length === 0) throw new Error("the file carries no rows")
+
+    const users = await client.query(`select count(*)::int as n from ${quoteIdent("User")}`)
+    const existing = (users.rows[0]?.n as number) ?? 0
+    if (existing > 0 && !options.replace)
+      return {
+        ok: false,
+        replaced: false,
+        tables: {},
+        leftover: [],
+        message: `this install already has ${existing} account(s); pass ?replace=1 to overwrite, or restore into a fresh install`,
+      }
+    if (options.replace) {
+      const all = (await baseTables(client)).filter((name) => !INSTANCE_TABLES.has(name))
+      await client.query(`truncate table ${all.map(quoteIdent).join(", ")} cascade`)
+    }
+
+    const report: RestoreReport = {
+      ok: false,
+      replaced: options.replace,
+      tables: {},
+      leftover: [],
+      message: "",
+    }
+    let pending = incoming.map(([name, rows]) => ({ name, rows: [...rows] }))
+
+    for (let pass = 0; pass < 6 && pending.length > 0; pass++) {
+      let progress = 0
+      const still: typeof pending = []
+      for (const { name, rows } of pending) {
+        const entry = (report.tables[name] ??= { inserted: 0, skipped: 0 })
+        const blocked: Record<string, unknown>[] = []
+        for (const row of rows) {
+          const columns = Object.keys(row)
+          if (columns.length === 0) continue
+          try {
+            // No ON CONFLICT here: some of these tables carry deferrable unique
+            // constraints, which cannot be used as conflict arbiters. A row
+            // that is already there is recognised by its unique violation.
+            await client.query(
+              `insert into ${quoteIdent(name)} (${columns.map(quoteIdent).join(", ")})
+               values (${columns.map((_, index) => `$${index + 1}`).join(", ")})`,
+              columns.map((column) => row[column]),
+            )
+            entry.inserted += 1
+            entry.error = undefined
+            progress += 1
+          } catch (error) {
+            const code = (error as { code?: string }).code
+            if (code === "23505") {
+              // Already present (a duplicate of a local row).
+              entry.skipped += 1
+              continue
+            }
+            entry.error = String((error as Error).message || error).slice(0, 200)
+            // 23503 is a foreign key pointing at a row not inserted yet: keep
+            // the row for the next pass. Anything else is a real refusal.
+            if (code === "23503") blocked.push(row)
+          }
+        }
+        if (blocked.length > 0) still.push({ name, rows: blocked })
+      }
+      // A later pass can only help rows that a foreign key held back; once a
+      // pass places nothing at all, stop instead of spinning.
+      if (progress === 0) break
+      pending = still
+    }
+
+    const verify = await client.query(`select count(*)::int as n from ${quoteIdent("User")}`)
+    const inserted = Object.values(report.tables).reduce((sum, entry) => sum + entry.inserted, 0)
+    report.leftover = Object.entries(report.tables)
+      .filter(([, entry]) => entry.error && entry.inserted === 0 && entry.skipped === 0)
+      .map(([name]) => name)
+    report.skippedTables = [...INSTANCE_TABLES].filter((name) => present.has(name))
+    report.ok = (verify.rows[0]?.n as number) > 0
+    report.message = report.ok
+      ? `restored ${inserted} row(s); ${verify.rows[0]?.n} account(s) can sign in with their old password`
+      : "no account came back - the file may be from a different app"
+    return report
   } finally {
     await client.end()
   }
@@ -863,9 +1084,19 @@ const BOOT_OVERLAY = `
       try {
         const r = await fetch("/__ready", { cache: "no-store" })
         if (r.status === 500) {
-          box.querySelector("h1").textContent = "Hoppscotch could not start"
-          box.querySelector("p").textContent = await r.text()
+          // A start that failed for good says why, and offers the one page that
+          // can tell a person what is wrong with the database behind it.
           box.querySelector(".dot").style.animation = "none"
+          box.querySelector("h1").textContent = "Hoppscotch could not start"
+          const text = await r.text()
+          box.querySelector("p").innerHTML = ""
+          const reason = document.createElement("span")
+          reason.textContent = text
+          const link = document.createElement("a")
+          link.href = "/__health"
+          link.textContent = "Open the self check"
+          link.style.cssText = "display:inline-block;margin-top:1rem;color:#2ec4b6"
+          box.querySelector("p").append(reason, document.createElement("br"), link)
           return
         }
         if (r.ok) {
@@ -874,8 +1105,10 @@ const BOOT_OVERLAY = `
           return
         }
       } catch {}
-      if (Date.now() - started > 20000)
-        box.querySelector("p").textContent = "Still starting: the database is being prepared for the first time."
+      const seconds = Math.round((Date.now() - started) / 1000)
+      if (seconds > 8)
+        box.querySelector("p").textContent =
+          "Preparing its database - " + seconds + "s. The first start creates the database from scratch; later starts are quicker."
       setTimeout(poll, 500)
     }
     setTimeout(poll, 200)
@@ -1169,12 +1402,14 @@ const server = Bun.serve<BridgeData, {}>({
     if (url.pathname === "/__backup") {
       try {
         await bootOnce()
-        const body = JSON.stringify(await backupDump(), null, 2)
+        const full = url.searchParams.get("full") === "1"
+        const body = JSON.stringify(full ? await backupDumpFull() : await backupDump(), null, 2)
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")
+        const name = full ? `hoppscotch-migration-${stamp}.json` : `hoppscotch-backup-${stamp}.json`
         return new Response(body, {
           headers: {
             "content-type": "application/json; charset=utf-8",
-            "content-disposition": `attachment; filename="hoppscotch-backup-${stamp}.json"`,
+            "content-disposition": `attachment; filename="${name}"`,
             "cache-control": "no-store",
           },
         })
@@ -1184,6 +1419,31 @@ const server = Bun.serve<BridgeData, {}>({
           headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
         })
       }
+    }
+
+    // The other half of a migration: put an export back. GET shows a form a
+    // person can use; POST takes the file itself.
+    if (url.pathname === "/__restore") {
+      if (request.method === "POST" || request.method === "PUT") {
+        try {
+          await bootOnce()
+          const raw = await request.text()
+          const replace = url.searchParams.get("replace") === "1"
+          const report = await restoreDump(JSON.parse(raw), { replace })
+          return new Response(JSON.stringify(report, null, 2), {
+            status: report.ok ? 200 : 409,
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+          })
+        } catch (error) {
+          return new Response(`${String(error)}\n`, {
+            status: 400,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+          })
+        }
+      }
+      return new Response(RESTORE_PAGE, {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+      })
     }
 
     // Pages are answered right away: before the backend is up that is the
