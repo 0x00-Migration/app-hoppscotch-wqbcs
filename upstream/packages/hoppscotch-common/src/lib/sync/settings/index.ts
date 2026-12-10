@@ -47,14 +47,29 @@ async function loadUserSettings() {
     if (E.isRight(createRes)) {
       runDispatchWithOutSyncing(() => {
         bulkApplySettings(
-          JSON.parse(createRes.right.createUserSettings.properties)
+          parseProperties(createRes.right.createUserSettings.properties)
         )
       })
     }
   } else if (E.isRight(res)) {
     runDispatchWithOutSyncing(() => {
-      bulkApplySettings(JSON.parse(res.right.me.settings.properties))
+      bulkApplySettings(parseProperties(res.right.me.settings.properties))
     })
+  }
+}
+
+
+/**
+ * Settings rows can legitimately have no `properties` yet (the column is
+ * nullable and the row is created before it is filled), so every read goes
+ * through this instead of parsing `undefined`.
+ */
+function parseProperties(properties: string | null | undefined): any {
+  if (properties === undefined || properties === null) return {}
+  try {
+    return JSON.parse(properties)
+  } catch {
+    return {}
   }
 }
 
@@ -77,7 +92,11 @@ function setupUserSettingsUpdatedSubscription() {
   userSettingsUpdated$.subscribe((res) => {
     if (E.isRight(res)) {
       runDispatchWithOutSyncing(() => {
-        bulkApplySettings(JSON.parse(res.right.userSettingsUpdated.properties))
+        // The event can arrive before the settings row has any properties
+        // (it is published on first sign-in); parse nothing rather than throw.
+        bulkApplySettings(
+          parseProperties(res.right.userSettingsUpdated.properties)
+        )
       })
     }
   })

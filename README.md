@@ -106,8 +106,7 @@ BASE=http://acde.local CHROMIUM=/usr/bin/chromium node tools/verify/acceptance.m
 6. **包比较大**。`vendor/` 合计约 182 MB（PostgreSQL 123 MB、前端 37 MB、后端单文件加 sidecar 22 MB），`acdev build` 会给一条体积警告，这是已知的、接受的取舍：宁可大，也不要赌裁剪后少一个 `.so`。Linux 版 PostgreSQL 的 `libicudata` 有三份同名副本（包里存的是实体文件而不是符号链接），想省这几十兆需要重新组织 `vendor/pg`，暂时没做。
 7. **没有自动更新、没有代码签名**。上游的版本检查、遥测一律关闭。
 8. **管理后台可用但用途有限**：本版本只有一个账号，用户管理页面看到的就是你自己。
-9. **控制台会有一条前端报错**：首屏加载时偶尔打印 `SyntaxError: "undefined" is not valid JSON`，来自前端某处读到未初始化的本地存储键。没有弹窗、不影响任何功能（同一时刻所有请求都正常），是前端产物里的历史遗留，修它需要重打 36 MB 的前端包，本次没做。
-10. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
+9. **未实现上游的「桌面应用」入口**（`/v1/auth/desktop` 那套 localhost 回调），桌面版客户端不适用。
 
 ## 相对上游改了什么
 

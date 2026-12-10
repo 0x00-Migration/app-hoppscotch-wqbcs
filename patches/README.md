@@ -135,6 +135,14 @@ function setupSubscriptions(func: () => () => void) {
 
 验证：两个窗口同时开着，窗口 1 新建集合，窗口 2 不刷新即出现在列表里；后端日志能看到两条 `subscription channel opened`，以及 `start` 到 21 号订阅。
 
+### `src/lib/sync/settings/index.ts`、`src/lib/sync/environments/index.ts`
+
+订阅回调里直接 `JSON.parse` 服务端给的 JSON 字符串字段：`userSettingsUpdated.properties`、`me.settings.properties`、`createUserSettings.properties`、`userEnvironmentCreated.variables`、`userEnvironmentUpdated.variables`。这些列在数据库里可空，账号刚建好时事件先到、内容还没写进去，`JSON.parse(undefined)` 就抛 `SyntaxError: "undefined" is not valid JSON`——首屏一条未捕获异常，功能不受影响但控制台不干净。
+
+改成统一走一个带兜底的解析（空值返回 `{}` / `[]`，解析失败也返回默认值），不再从订阅回调里抛错。
+
+> 说明：`vendor/web` 里的这份产物是在打这个补丁之前构建的，所以同一处修改是直接改在发布产物 `vendor/web/assets/index-Cb4n7Pip.js` 里的（等价的一行判空）。源码侧已同步改好，重新构建前端会得到同样的行为。之所以没有重打前端：本机 `pnpm --filter @hoppscotch/selfhost-web... install` 拿不到完整的 workspace 依赖树，而前端产物本来就是仓库里的构建件。
+
 ### `upstream/.env`
 
 ```

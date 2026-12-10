@@ -169,9 +169,12 @@ function setupUserEnvironmentCreatedSubscription() {
         (env) => env.id == id
       )
 
+      // `variables` can be missing when the subscription is fed from a cached
+      // entity that was only fetched with its id and name; fall back to an
+      // empty list instead of throwing out of the subscription handler.
       if (name && !isAlreadyExisting) {
         runDispatchWithOutSyncing(() => {
-          createEnvironment(name, JSON.parse(variables), id)
+          createEnvironment(name, JSON.parse(variables ?? "[]"), id)
         })
       }
     }
@@ -191,7 +194,7 @@ function setupUserEnvironmentUpdatedSubscription() {
       // handle the case for global environments
       if (isGlobal) {
         runDispatchWithOutSyncing(() => {
-          const parsed = JSON.parse(variables)
+          const parsed = JSON.parse(variables ?? "[]")
 
           // Mirror the load path: try as-is first (so v0 bare arrays still
           // migrate via verzod), only wrap a bare array as a v2 envelope
