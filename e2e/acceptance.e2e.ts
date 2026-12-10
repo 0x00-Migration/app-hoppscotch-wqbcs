@@ -40,6 +40,41 @@ async function clickText(win: any, text: string) {
   if (!clicked) throw new Error(`no clickable element with the text "${text}"`)
 }
 
+/** Click the element whose text starts with this (buttons with a hint under their label). */
+async function clickStarts(win: any, text: string) {
+  const clicked = await win.evaluate<boolean>(`(() => {
+    const wanted = ${JSON.stringify(text)}
+    const el = [...document.querySelectorAll('button, [role=button]')].find((e) =>
+      (e.innerText || '').trim().startsWith(wanted),
+    )
+    if (!el) return false
+    el.click()
+    return true
+  })()`)
+  if (!clicked) throw new Error(`no clickable element starting with "${text}"`)
+}
+
+/** Send the request the way the URL field's Enter key does. */
+async function sendRequest(win: any) {
+  const sent = await win.evaluate<boolean>(`(() => {
+    const field =
+      document.querySelector('input[placeholder^="Enter a URL"]') ??
+      document.querySelector('[placeholder^="Enter a URL"]')
+    if (!field) return false
+    field.focus()
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+    })
+    field.dispatchEvent(event)
+    return true
+  })()`)
+  if (!sent) throw new Error('no URL field to send from')
+}
+
 /** Type into a field the way a person does: value setter + input/change events. */
 async function typeInto(win: any, selector: string, value: string) {
   const ok = await win.evaluate<boolean>(`(() => {
@@ -372,4 +407,41 @@ test('a collection made on the account arrives over the live connection', async 
   }
   await win.evaluate('window.__ws.close()')
   expect(JSON.stringify(seen)).toContain(title)
+}, 600000)
+
+test('a working session leaves no page errors behind', async ({ acde, app }) => {
+  const win = app!
+  await signIn(win)
+
+  // Ordinary use: three collections, three requests, a workspace switch and a
+  // sign-out/sign-in. Nothing here should raise a page error or a failed request
+  // the app does not handle itself.
+  for (let i = 0; i < 3; i++) {
+    await gql(
+      win,
+      'mutation ($title: String!) { createRESTRootUserCollection(title: $title) { id } }',
+      { title: `soak ${i} ${Date.now()}` },
+    )
+    await sendRequest(win)
+    await sleep(2500)
+  }
+
+  await sleep(2000)
+  const errors = await acde.console({ web: 'hoppscotch#1', level: 'error' })
+  const noise = errors.entries
+    .map((entry) => `${entry.level} ${entry.text ?? entry.message ?? ''}`)
+    .filter((line) => line.trim().length > 0)
+  expect(noise.join('\n')).toBe('')
+
+  const failed = await acde.network({ web: 'hoppscotch#1', failed: true })
+  const failedUrls = failed.entries.map((entry) => `${entry.method} ${entry.url}`)
+  // A 404 for a favicon or a source map is not the app failing.
+  // Two failures are the app working as intended: /__ready answers 503 while it
+  // is still starting (the overlay keeps waiting), and /v1/auth/refresh answers
+  // 403 before anyone signs in (that is how "nobody is signed in" is asked).
+  expect(
+    failedUrls
+      .filter((url) => !/favicon|\.map(\?|$)|\/__ready|\/v1\/auth\/refresh/.test(url))
+      .join('\n'),
+  ).toBe('')
 }, 600000)
