@@ -97,7 +97,7 @@ acdev test e2e/acceptance.e2e.ts
    - 验：地址栏打开 `http://acde.local/__backup?full=1`，下载 `hoppscotch-migration-<时间>.json`（键 `kind` 为 `migration`）；打开 `http://acde.local/__restore`，选这个文件、勾上「overwrite what is already here」、点 Restore，返回的 JSON 里 `ok: true`，`message` 是 `restored N row(s); M account(s) can sign in with their old password`；用原来的邮箱和密码登录，集合、历史、环境变量都还在（e2e 的 `a migration export restores onto a wiped install` 就是这么走的，含登出后重新登录）。
    - 不勾覆盖直接提交，得到 409 与 `this install already has 1 account(s); pass ?replace=1 to overwrite`。
 4. **mock server 默认公开**：上游新建的 mock server 要 `x-api-key`，单机应用没有发 key 的地方，所以新建即公开。验：集合里新建 mock server，把它的地址直接贴进地址栏 Send，不进任何鉴权头就返回 example。
-5. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157 个可交互元素未命名 0 个；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
+5. **包内页面脚本 `__acde-a11y.js`**：给图标按钮、对话框、开关、列表行补上可读名字和角色，键盘与读屏能用，manager AI 也能按语义而不是像素操作（见 Manager AI）。验：`acdev inspect hoppscotch#1` 首页 157–175 个按钮/角色按钮未命名 0 个（数目随当时开了几个面板浮动，最新一次是 173/0）；点开 **New Collection** 对话框，标题就是 `dialog "New Collection"`，右上角关闭是 `button "Close"`。
 6. **包内页面脚本 `__acde-actions.js` + 8 个声明函数**：让 manager AI 用自然语言直接办事（见下节）。验：`acdev action hoppscotch list_workspace '{}'`。
 
 ## Manager AI
@@ -110,7 +110,7 @@ acdev test e2e/acceptance.e2e.ts
   3. 对话框按它自己的标题命名（`dialog "New Collection"`、`dialog "Configure Mock Server"`、`dialog "Save as"`、`dialog "New Environment"`），标题栏那个 X 叫 `Close`，行尾的删除图标叫 `Remove`。
   4. 对话框里的开关（`Make Public`、`Set in environment`）原来是没有任何角色、只有文字的 div，补成 `role="button"`；集合树、历史列表里那些只有点击事件的 `div.cursor-pointer` 行补成 `role="button"` 并用行文字作名字（`button "persist-check"`），原来它们在语义树里是 `clickable`。
   5. `[tabindex='0']` 的 div（头像）补 `role="button"` 与名字。
-- 验证：`acdev inspect` 里首页 157 个按钮/角色按钮，未命名 0 个（每次构建会差一两个，取决于当时哪个面板是开的）；新建集合、配置 mock server、新建环境、保存请求四个对话框逐个打开核对，全是 `dialog "<标题>"` + 具名控件。
+- 验证：`acdev inspect` 里首页 157–175 个按钮/角色按钮，未命名 0 个（数目取决于当时哪几个面板是开的，最新一次 173/0）；新建集合、配置 mock server、新建环境、保存请求四个对话框逐个打开核对，全是 `dialog "<标题>"` + 具名控件。
 - 限制：没有 tooltip 又不在静态表里的图标（只在个别下拉里出现）仍拿不到名字；隐藏面板里的按钮保持 `"button"`（不可见，不影响清单操作）。
 
 **Callable（声明的函数）**。`acde.config.jsonc` 的 `actions` 里声明了 8 个，5 条核心功能每条都至少有一个函数够到；处理器在 `vendor/web/__acde-actions.js`，用 `acde:actions` 的 `handle` 注册，全部走页面自己的 `/v1/auth/local`、`/graphql` 和 `/proxy`（不绕过应用本身）：
